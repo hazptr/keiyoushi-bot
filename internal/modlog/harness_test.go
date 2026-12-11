@@ -12,19 +12,23 @@ import (
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/discordtest"
+	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
-// The characterisation tests below pin what the service caches, which embeds it posts to
-// which channel, and what it logs as an error, for every event it handles. They drive it
-// through OnEvent with events built on discordtest.Client; only newHarness knows how the
-// service is constructed.
+// The characterisation tests below pin what the module caches, which embeds it posts to
+// which channel, and what it logs as an error, for every event it handles. They drive it the
+// way the bot does, through a host's OnEvent (Inline, so each event runs to completion) with
+// events built on discordtest.Client, then flush the log posts; only newHarness knows how the
+// module is built.
 
 const (
 	guildID      = discordtest.GuildID
@@ -54,17 +58,30 @@ func sentAt(n int) time.Time {
 // messageID returns the ID of test message n.
 func messageID(n int) snowflake.ID { return snowflake.New(sentAt(n)) }
 
+// clock is the module's clock in tests: a fixed time after every test message, within the
+// cache TTL of baseConfig.
+func clock() time.Time { return time.Date(2026, 12, 1, 12, 30, 0, 0, time.UTC) }
+
+// Config is the tests' view of what configures the module: newHarness splits it into the
+// module's Settings, the shared log channels and the host's guild.
+type Config struct {
+	GuildID         snowflake.ID
+	Channels        core.LogChannels
+	IgnoredChannels []snowflake.ID
+	CacheTTL        time.Duration
+}
+
 func baseConfig() Config {
 	return Config{
 		GuildID:         guildID,
-		Channels:        Channels{Messages: messagesLog, Members: membersLog, MemberUpdates: updatesLog, Mod: modLog},
+		Channels:        core.LogChannels{Messages: messagesLog, Members: membersLog, MemberUpdates: updatesLog, Mod: modLog},
 		IgnoredChannels: []snowflake.ID{ignoredCh},
 		CacheTTL:        time.Hour,
 	}
 }
 
 type harness struct {
-	svc    *Service
+	svc    *dispatcher
 	rest   *discordtest.Rest
 	client *bot.Client
 	db     dbtx
@@ -86,12 +103,65 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	c := discordtest.Client(r)
 	logs := &logRecorder{}
 	log := slog.New(logs)
+	posts := logpost.New(r, clock, log)
+	m := New(core.Fixed(Settings{IgnoredChannels: cfg.IgnoredChannels, CacheTTL: cfg.CacheTTL}),
+		core.Fixed(core.Shared{Logs: cfg.Channels}), pool, posts, c.Caches, c, clock, log)
 	return &harness{
-		svc:    New(cfg, pool, logpost.New(r, log), c.Caches, c, log),
+		svc:    newDispatcher(tb, cfg.GuildID, m, posts, log),
 		rest:   r,
 		client: c,
 		db:     pool,
 		logs:   logs,
+	}
+}
+
+// dispatcher delivers events the way the bot does: a host running the module's subscriptions
+// inline, then the log posts flushed. The purge job runs only when a test asks for it.
+type dispatcher struct {
+	tb    testing.TB
+	m     *Module
+	host  *host.Host
+	posts *logpost.Poster
+}
+
+// listener registers the module's subscriptions without its job.
+type listener struct{ m *Module }
+
+func (l listener) Name() string                 { return l.m.Name() }
+func (l listener) Listen(s *core.Subscriptions) { l.m.Listen(s) }
+
+func newDispatcher(tb testing.TB, guildID snowflake.ID, m *Module, posts *logpost.Poster, log *slog.Logger) *dispatcher {
+	tb.Helper()
+	intents := gateway.IntentGuildMessages | gateway.IntentGuildMembers | gateway.IntentGuildModeration
+	h := host.New(host.Config{GuildID: guildID, Intents: intents, Inline: true}, log)
+	if err := h.Register(listener{m: m}); err != nil {
+		tb.Fatal(err)
+	}
+	if err := h.Start(tb.Context()); err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		if err := h.Shutdown(context.WithoutCancel(tb.Context())); err != nil {
+			tb.Error(err)
+		}
+	})
+	return &dispatcher{tb: tb, m: m, host: h, posts: posts}
+}
+
+// OnEvent runs ev through the host and sends what it posted.
+func (d *dispatcher) OnEvent(ev bot.Event) {
+	d.host.OnEvent(ev)
+	d.posts.Flush(d.tb.Context())
+}
+
+// RunPurge runs the module's purge job (hourly) until ctx ends.
+func (d *dispatcher) RunPurge(ctx context.Context, _ time.Duration) {
+	jobs := d.m.Jobs()
+	if len(jobs) != 1 || jobs[0].Name != "purge" {
+		d.tb.Fatalf("jobs = %+v, want the purge", jobs)
+	}
+	if err := jobs[0].Run(ctx); err != nil {
+		d.tb.Errorf("purge job = %v", err)
 	}
 }
 
@@ -160,9 +230,9 @@ type post struct {
 	file    *discordtest.File
 }
 
-// checkPosts compares the posted messages with want, in order. Timestamps must lie in
-// [from, to]; log posts never ping.
-func checkPosts(tb testing.TB, h *harness, want []post, from, to time.Time) {
+// checkPosts compares the posted messages with want, in order. Timestamps must be the clock's;
+// log posts never ping.
+func checkPosts(tb testing.TB, h *harness, want []post) {
 	tb.Helper()
 	created := h.rest.Created()
 	if len(created) != len(want) {
@@ -184,7 +254,7 @@ func checkPosts(tb testing.TB, h *harness, want []post, from, to time.Time) {
 			continue
 		}
 		for j := range w.embeds {
-			checkEmbed(tb, c.Message.Embeds[j], w.embeds[j], from, to)
+			checkEmbed(tb, c.Message.Embeds[j], w.embeds[j])
 		}
 		var wantFiles []discordtest.File
 		if w.file != nil {
@@ -213,12 +283,11 @@ func describe(calls []discordtest.Call) string {
 	return s
 }
 
-// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to]:
-// handlers still call time.Now() until a clock is injected in 0b-modules.
-func checkEmbed(tb testing.TB, got, want discord.Embed, from, to time.Time) {
+// checkEmbed compares got with want; the timestamp must be the clock's.
+func checkEmbed(tb testing.TB, got, want discord.Embed) {
 	tb.Helper()
-	if got.Timestamp == nil || got.Timestamp.Before(from) || got.Timestamp.After(to) {
-		tb.Errorf("embed timestamp = %v, want within [%v, %v]", got.Timestamp, from, to)
+	if got.Timestamp == nil || !got.Timestamp.Equal(clock()) {
+		tb.Errorf("embed timestamp = %v, want the clock's %v", got.Timestamp, clock())
 	}
 	got.Timestamp, want.Timestamp = nil, nil
 	if !reflect.DeepEqual(got, want) {

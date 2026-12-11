@@ -10,19 +10,23 @@ import (
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hazptr/kei-kun/internal/cases"
+	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/discordtest"
+	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
-// The characterisation tests below pin what the service does on Discord and in the database
-// for each path. They drive it through OnEvent with events built on discordtest.Client, and
-// only newHarness knows how the service is constructed.
+// The characterisation tests below pin what the module does on Discord and in the database
+// for each path. They drive it the way the bot does, through a host's OnEvent (Inline, so each
+// event runs to completion) with events built on discordtest.Client, then flush the log posts;
+// only newHarness knows how the module is built.
 
 const (
 	guildID      = discordtest.GuildID
@@ -49,6 +53,27 @@ func sentAt(n int) time.Time {
 // messageID returns the ID of test message n.
 func messageID(n int) snowflake.ID { return snowflake.New(sentAt(n)) }
 
+// clock is the module's clock in tests: a fixed time after every test message.
+func clock() time.Time { return time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC) }
+
+// Config is the tests' view of what configures the module: newHarness splits it into the
+// module's Settings, the shared settings and the host's guild.
+type Config struct {
+	GuildID    snowflake.ID
+	Shadow     bool
+	StaffRoles []snowflake.ID
+
+	HoneypotChannel    snowflake.ID
+	HoneypotAction     Action
+	HoneypotDeleteSpan time.Duration
+
+	Dup           DupConfig
+	DupMinTextLen int
+	DupTimeout    time.Duration
+	AlertChannel  snowflake.ID
+	AlertRoleID   snowflake.ID
+}
+
 func baseConfig() Config {
 	return Config{
 		GuildID:            guildID,
@@ -65,7 +90,7 @@ func baseConfig() Config {
 }
 
 type harness struct {
-	svc    *Service
+	svc    *dispatcher
 	rest   *discordtest.Rest
 	client *bot.Client
 	db     dbtx
@@ -91,13 +116,56 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: guildID, Permissions: discord.PermissionSendMessages})
 	logs := &logRecorder{}
 	log := slog.New(logs)
+	posts := logpost.New(r, clock, log)
+	settings := Settings{
+		Shadow:          cfg.Shadow,
+		HoneypotChannel: cfg.HoneypotChannel, HoneypotAction: cfg.HoneypotAction, HoneypotDeleteSpan: cfg.HoneypotDeleteSpan,
+		Dup: cfg.Dup, DupMinTextLen: cfg.DupMinTextLen, DupTimeout: cfg.DupTimeout, AlertRoleID: cfg.AlertRoleID,
+	}
+	shared := core.Shared{StaffRoles: cfg.StaffRoles, Logs: core.LogChannels{Mod: cfg.AlertChannel}}
+	m := New(core.Fixed(settings), core.Fixed(shared), pool, cases.NewService(), r, c.Caches, c, posts, clock, log)
 	return &harness{
-		svc:    New(cfg, pool, cases.NewService(), r, c.Caches, c, logpost.New(r, log), log),
+		svc:    newDispatcher(tb, cfg.GuildID, m, posts, log),
 		rest:   r,
 		client: c,
 		db:     pool,
 		logs:   logs,
 	}
+}
+
+// dispatcher delivers events the way the bot does: a host with the module as its only chain
+// step, run inline, then the log posts flushed.
+type dispatcher struct {
+	tb    testing.TB
+	m     *Module
+	host  *host.Host
+	posts *logpost.Poster
+}
+
+func newDispatcher(tb testing.TB, guildID snowflake.ID, m *Module, posts *logpost.Poster, log *slog.Logger) *dispatcher {
+	tb.Helper()
+	h := host.New(host.Config{GuildID: guildID, Intents: gateway.IntentGuildMessages, Inline: true}, log)
+	if err := h.Register(m); err != nil {
+		tb.Fatal(err)
+	}
+	if err := h.Chain(m); err != nil {
+		tb.Fatal(err)
+	}
+	if err := h.Start(tb.Context()); err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		if err := h.Shutdown(context.WithoutCancel(tb.Context())); err != nil {
+			tb.Error(err)
+		}
+	})
+	return &dispatcher{tb: tb, m: m, host: h, posts: posts}
+}
+
+// OnEvent runs ev through the host and sends what it posted.
+func (d *dispatcher) OnEvent(ev bot.Event) {
+	d.host.OnEvent(ev)
+	d.posts.Flush(d.tb.Context())
 }
 
 // send delivers m as a MESSAGE_CREATE.
@@ -185,12 +253,11 @@ func (h *harness) hits(tb testing.TB) []hitRow {
 	return out
 }
 
-// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to]:
-// handlers still call time.Now() until a clock is injected in 0b-modules.
-func checkEmbed(tb testing.TB, got, want discord.Embed, from, to time.Time) {
+// checkEmbed compares got with want; the timestamp must be the clock's.
+func checkEmbed(tb testing.TB, got, want discord.Embed) {
 	tb.Helper()
-	if got.Timestamp == nil || got.Timestamp.Before(from) || got.Timestamp.After(to) {
-		tb.Errorf("embed timestamp = %v, want within [%v, %v]", got.Timestamp, from, to)
+	if got.Timestamp == nil || !got.Timestamp.Equal(clock()) {
+		tb.Errorf("embed timestamp = %v, want the clock's %v", got.Timestamp, clock())
 	}
 	got.Timestamp, want.Timestamp = nil, nil
 	if !reflect.DeepEqual(got, want) {

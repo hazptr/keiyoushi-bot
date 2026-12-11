@@ -86,8 +86,8 @@ func TestCacheWriteFails(t *testing.T) {
 	h := newHarness(t, baseConfig())
 	h.breakCache(t)
 	h.create(message(1, chanA, "hello"))
-	if h.logs.errors() == 0 {
-		t.Error("cache write failure not logged as an error")
+	if n := h.logs.errors(); n != 1 {
+		t.Errorf("%d error logs, want the cache write failure once", n)
 	}
 	if calls := h.rest.Methods(); len(calls) != 0 {
 		t.Errorf("REST calls = %v, want none", calls)
@@ -109,7 +109,7 @@ func TestEdit(t *testing.T) {
 		breakCache bool
 		failPost   bool
 		wantBefore string // "" = no post
-		wantErrs   bool   // error-level log records
+		wantErrs   int    // error-level log records
 	}{
 		{name: "cached, text changed", seed: true, wantBefore: "```\nold text\n```"},
 		{name: "cached, same text", seed: true, modify: func(m *discord.Message) { m.Content = "old text" }},
@@ -119,8 +119,8 @@ func TestEdit(t *testing.T) {
 		{name: "ignored channel", seed: true, modify: func(m *discord.Message) { m.ChannelID = ignoredCh }},
 		{name: "log channel", seed: true, modify: func(m *discord.Message) { m.ChannelID = messagesLog }},
 		{name: "message log off", seed: true, cfg: func(c *Config) { c.Channels.Messages = 0 }},
-		{name: "cache unavailable", breakCache: true, wantBefore: "*(not in cache)*", wantErrs: true},
-		{name: "post fails", seed: true, failPost: true, wantBefore: "```\nold text\n```", wantErrs: true},
+		{name: "cache unavailable", breakCache: true, wantBefore: "*(not in cache)*", wantErrs: 1},
+		{name: "post fails", seed: true, failPost: true, wantBefore: "```\nold text\n```", wantErrs: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -147,9 +147,7 @@ func TestEdit(t *testing.T) {
 				h.rest.Fail(discordtest.MethodCreateMessage, errPost)
 			}
 
-			from := time.Now()
 			h.svc.OnEvent(discordtest.GuildMessageUpdate(h.client, cur, discord.Message{}))
-			to := time.Now()
 
 			var want []post
 			if tt.wantBefore != "" {
@@ -162,9 +160,9 @@ func TestEdit(t *testing.T) {
 					AddField("After", "```\nnew text\n```", false).
 					WithFooterText(fmt.Sprintf("Message %d", cur.ID))}}}
 			}
-			checkPosts(t, h, want, from, to)
-			if got := h.logs.errors() > 0; got != tt.wantErrs {
-				t.Errorf("error logs = %d, want any: %v", h.logs.errors(), tt.wantErrs)
+			checkPosts(t, h, want)
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
 			}
 			if tt.breakCache {
 				return
@@ -215,7 +213,7 @@ func TestDelete(t *testing.T) {
 		failPost   bool
 		wantDesc   string // "" = no post
 		wantAtt    string
-		wantErrs   bool // error-level log records
+		wantErrs   int // error-level log records
 	}{
 		{name: "cached", seed: func(*discord.Message) {}, wantDesc: cachedDesc},
 		{name: "cached with attachments", seed: func(m *discord.Message) {
@@ -231,8 +229,8 @@ func TestDelete(t *testing.T) {
 		{name: "ignored channel", seed: func(*discord.Message) {}, channel: ignoredCh},
 		{name: "log channel, not cached", channel: modLog},
 		{name: "message log off", seed: func(*discord.Message) {}, cfg: func(c *Config) { c.Channels.Messages = 0 }},
-		{name: "cache unavailable", breakCache: true, wantDesc: uncachedDesc, wantErrs: true},
-		{name: "post fails", seed: func(*discord.Message) {}, failPost: true, wantDesc: cachedDesc, wantErrs: true},
+		{name: "cache unavailable", breakCache: true, wantDesc: uncachedDesc, wantErrs: 1},
+		{name: "post fails", seed: func(*discord.Message) {}, failPost: true, wantDesc: cachedDesc, wantErrs: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -258,9 +256,7 @@ func TestDelete(t *testing.T) {
 				h.rest.Fail(discordtest.MethodCreateMessage, errPost)
 			}
 
-			from := time.Now()
 			h.svc.OnEvent(discordtest.GuildMessageDelete(h.client, guildID, channel, messageID(1)))
-			to := time.Now()
 
 			var want []post
 			if tt.wantDesc != "" {
@@ -274,9 +270,9 @@ func TestDelete(t *testing.T) {
 				}
 				want = []post{{channel: messagesLog, embeds: []discord.Embed{e}}}
 			}
-			checkPosts(t, h, want, from, to)
-			if got := h.logs.errors() > 0; got != tt.wantErrs {
-				t.Errorf("error logs = %d, want any: %v", h.logs.errors(), tt.wantErrs)
+			checkPosts(t, h, want)
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
 			}
 			if tt.seed != nil {
 				if got := h.cached(t); len(got) != 1 {
@@ -328,15 +324,15 @@ func TestBulkDelete(t *testing.T) {
 		breakCache bool
 		failPost   bool
 		want       []post
-		wantErrs   bool // error-level log records
+		wantErrs   int // error-level log records
 	}{
 		{name: "partly cached", seed: true, want: []post{full}},
 		{name: "none cached", want: []post{uncached}},
 		{name: "ignored channel", seed: true, channel: ignoredCh},
 		{name: "log channel", seed: true, channel: messagesLog},
 		{name: "message log off", seed: true, cfg: func(c *Config) { c.Channels.Messages = 0 }},
-		{name: "cache unavailable", breakCache: true, want: []post{uncached}, wantErrs: true},
-		{name: "post fails", seed: true, failPost: true, want: []post{full}, wantErrs: true},
+		{name: "cache unavailable", breakCache: true, want: []post{uncached}, wantErrs: 1},
+		{name: "post fails", seed: true, failPost: true, want: []post{full}, wantErrs: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -360,13 +356,11 @@ func TestBulkDelete(t *testing.T) {
 				h.rest.Fail(discordtest.MethodCreateMessage, errPost)
 			}
 
-			from := time.Now()
 			h.svc.OnEvent(discordtest.BulkDelete(h.client, guildID, channel, ids...))
-			to := time.Now()
 
-			checkPosts(t, h, tt.want, from, to)
-			if got := h.logs.errors() > 0; got != tt.wantErrs {
-				t.Errorf("error logs = %d, want any: %v", h.logs.errors(), tt.wantErrs)
+			checkPosts(t, h, tt.want)
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
 			}
 		})
 	}

@@ -33,7 +33,7 @@ func TestDuplicates(t *testing.T) {
 		wantCalls  []string
 		wantErrors string // the alert's Errors field
 		wantCase   bool
-		wantErrs   bool // error-level log records
+		wantErrs   int // error-level log records
 	}{
 		{
 			name:      "live",
@@ -84,12 +84,12 @@ func TestDuplicates(t *testing.T) {
 			name:      "alert post fails",
 			fail:      func(r *discordtest.Rest) { r.Fail(discordtest.MethodCreateMessage, errRest) },
 			wantCalls: []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
-			wantCase:  true, wantErrs: true,
+			wantCase:  true, wantErrs: 1,
 		},
 		{
 			name: "case insert fails", reject: "cases",
 			wantCalls: []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
-			wantErrs:  true,
+			wantErrs:  1,
 		},
 	}
 	for _, tt := range tests {
@@ -116,17 +116,15 @@ func TestDuplicates(t *testing.T) {
 			if calls := h.rest.Methods(); len(calls) != 0 {
 				t.Fatalf("REST calls before the third channel: %v", calls)
 			}
-			from := time.Now()
 			h.send(message(3, chanC, dupText))
-			to := time.Now()
 
 			if got := h.rest.Methods(); !slices.Equal(got, tt.wantCalls) {
 				t.Fatalf("REST calls = %v, want %v", got, tt.wantCalls)
 			}
-			if got := h.logs.errors() > 0; got != tt.wantErrs {
-				t.Errorf("error logs = %d, want any: %v", h.logs.errors(), tt.wantErrs)
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
 			}
-			until := checkDuplicateActions(t, h, ids, from, to)
+			until := checkDuplicateActions(t, h, ids)
 
 			checkTimeoutCase(t, h, tt.wantCase, until)
 			if hits := h.hits(t); len(hits) != 0 {
@@ -154,7 +152,7 @@ func TestDuplicates(t *testing.T) {
 			if tt.wantErrors != "" {
 				want = want.AddField("Errors", tt.wantErrors, false)
 			}
-			checkAlert(t, h, want, content, mentions, from, to)
+			checkAlert(t, h, want, content, mentions)
 		})
 	}
 }
@@ -188,7 +186,7 @@ func checkTimeoutCase(tb testing.TB, h *harness, wantCase bool, until *time.Time
 
 // checkDuplicateActions checks the timeout and deletes made, and returns the timeout's end
 // (nil without a timeout call).
-func checkDuplicateActions(tb testing.TB, h *harness, ids []snowflake.ID, from, to time.Time) *time.Time {
+func checkDuplicateActions(tb testing.TB, h *harness, ids []snowflake.ID) *time.Time {
 	tb.Helper()
 	var (
 		until   *time.Time
@@ -208,8 +206,7 @@ func checkDuplicateActions(tb testing.TB, h *harness, ids []snowflake.ID, from, 
 				tb.Errorf("member update sets more than the timeout: %+v", *c.Member)
 			}
 			until = c.Member.CommunicationDisabledUntil.Value
-			if !c.Member.CommunicationDisabledUntil.OK || until == nil ||
-				until.Before(from.Add(10*time.Minute)) || until.After(to.Add(10*time.Minute)) {
+			if !c.Member.CommunicationDisabledUntil.OK || until == nil || !until.Equal(clock().Add(10*time.Minute)) {
 				tb.Errorf("timeout until %v, want 10 minutes from the trigger", until)
 			}
 		case discordtest.MethodDeleteMessage:

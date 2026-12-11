@@ -109,10 +109,8 @@ func TestJoinAndLeave(t *testing.T) {
 				tt.cfg(&cfg)
 			}
 			h := newHarness(t, cfg)
-			from := time.Now()
 			h.svc.OnEvent(tt.event(h.client))
-			to := time.Now()
-			checkPosts(t, h, tt.want(), from, to)
+			checkPosts(t, h, tt.want())
 			if n := h.logs.errors(); n != 0 {
 				t.Errorf("%d error logs", n)
 			}
@@ -123,12 +121,10 @@ func TestJoinAndLeave(t *testing.T) {
 func TestJoinNewAccount(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, baseConfig())
-	u := discord.User{ID: snowflake.New(time.Now().Add(-time.Hour)), Username: "fresh"}
+	u := discord.User{ID: snowflake.New(clock().Add(-time.Hour)), Username: "fresh"}
 	created := u.ID.Time()
 
-	from := time.Now()
 	h.svc.OnEvent(discordtest.MemberJoin(h.client, guildID, discord.Member{User: u}))
-	to := time.Now()
 
 	checkPosts(t, h, []post{{channel: membersLog, embeds: []discord.Embed{discord.NewEmbed().
 		WithTitle("Member joined").
@@ -136,7 +132,7 @@ func TestJoinNewAccount(t *testing.T) {
 		WithDescription(fmt.Sprintf("<@%d> fresh (`%d`)", u.ID, u.ID)).
 		WithThumbnail(u.EffectiveAvatarURL()).
 		AddField("Account created", fmt.Sprintf("<t:%d:f> (<t:%d:R>)", created.Unix(), created.Unix()), false).
-		AddField("New account", "Created less than 7 days ago", false)}}}, from, to)
+		AddField("New account", "Created less than 7 days ago", false)}}})
 }
 
 func TestMemberUpdate(t *testing.T) {
@@ -213,14 +209,12 @@ func TestMemberUpdate(t *testing.T) {
 				tt.cfg(&cfg)
 			}
 			h := newHarness(t, cfg)
-			from := time.Now()
 			h.svc.OnEvent(discordtest.MemberUpdate(h.client, guildID, tt.old, tt.cur))
-			to := time.Now()
 			var want []post
 			if tt.want != nil {
 				want = []post{{channel: updatesLog, embeds: tt.want}}
 			}
-			checkPosts(t, h, want, from, to)
+			checkPosts(t, h, want)
 		})
 	}
 }
@@ -230,8 +224,8 @@ func TestMemberPostFails(t *testing.T) {
 	h := newHarness(t, baseConfig())
 	h.rest.Fail(discordtest.MethodCreateMessage, errPost)
 	h.svc.OnEvent(discordtest.MemberJoin(h.client, guildID, discord.Member{User: discord.User{ID: authorID}}))
-	if h.logs.errors() == 0 {
-		t.Error("post failure not logged as an error")
+	if n := h.logs.errors(); n != 1 {
+		t.Errorf("%d error logs, want the post failure once", n)
 	}
 }
 
@@ -332,15 +326,13 @@ func TestAudit(t *testing.T) {
 				entry.TargetID = &target
 			}
 
-			from := time.Now()
 			h.svc.OnEvent(discordtest.AuditLogEntry(h.client, guildID, entry))
-			to := time.Now()
 
 			var want []post
 			if tt.want != nil {
 				want = []post{{channel: modLog, embeds: tt.want}}
 			}
-			checkPosts(t, h, want, from, to)
+			checkPosts(t, h, want)
 		})
 	}
 }
@@ -400,7 +392,7 @@ func TestOtherGuildIgnored(t *testing.T) {
 func TestPurge(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, baseConfig()) // TTL one hour
-	now := time.Now()
+	now := clock()
 	for i, age := range []time.Duration{3 * time.Hour, 10 * time.Minute, 2 * time.Hour, time.Minute} {
 		m := message(i+1, chanA, "x")
 		m.CreatedAt = now.Add(-age)
@@ -467,7 +459,7 @@ func TestPurgeAtShutdown(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, baseConfig())
 	m := message(1, chanA, "x")
-	m.CreatedAt = time.Now().Add(-3 * time.Hour)
+	m.CreatedAt = clock().Add(-3 * time.Hour)
 	h.create(m)
 
 	ctx, cancel := context.WithCancel(t.Context())

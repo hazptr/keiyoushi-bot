@@ -21,6 +21,8 @@ services:
     build: .
     image: kei-kun:latest
     restart: unless-stopped
+    # Shutdown drains the modules for up to 10 s, then the log posts; 15 s more covers the rest.
+    stop_grace_period: 25s
     env_file: .env
     environment:
       DATABASE_URL: postgres://keikun:${POSTGRES_PASSWORD}@postgres:5432/keikun?sslmode=disable

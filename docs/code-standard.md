@@ -121,9 +121,9 @@ return fmt.Errorf("failed to upsert message: %v", err)
   `context-as-argument` checks it comes first when present), and it is passed down, never stored in a
   struct (containedctx).
 - No `context.Background()` / `context.TODO()` below the entry points (review; contextcheck catches a
-  function that has a ctx and calls on with a new one). Entry points are: `main`, an event listener's
-  `OnEvent` (disgo passes none), and a background job's start. Each creates a context with a timeout
-  from the process or job context.
+  function that has a ctx and calls on with a new one). Entry points are `main` and the host: modules get
+  every context from the host (handler, chain step, interaction, job), each with a timeout from the
+  module context.
 - Discord REST calls get the context with `rest.WithCtx(ctx)`; database calls take it directly (review).
 
 ## Logging
@@ -148,10 +148,12 @@ log.Error(fmt.Sprintf("could not create case for %d: %v", userID, err))
 
 Checked in review, except where noted:
 
-- Every goroutine has an owner that knows how it stops. Background jobs take the process context and
-  return when it is done; the starter can wait for them.
-- Event listeners run concurrently (disgo async events); shared state needs a mutex or a channel, and
-  per-event work must not assume ordering between events.
+- Every goroutine has an owner that knows how it stops. Background work is a `core.Job`: it takes the
+  job context and returns when it is done; the host waits for it. A module starts no goroutines for
+  events; the host's shards run its handlers.
+- Handlers run concurrently on the host's shards: only events with the same subscription key are
+  ordered (one at a time, in gateway order). Key what must not overtake each other; shared state across
+  keys needs a mutex or a channel.
 - Guard state with a `sync.Mutex` in the struct it protects, held for the shortest span, never across
   I/O. Prefer `sync.WaitGroup.Go` and `errgroup` over hand-rolled counting.
 - Tests run with `-race`; a race is a bug even if the test passes.
@@ -166,7 +168,8 @@ Checked in review, except where noted:
 - Fakes over mocks (review): a small struct implementing the consumer interface and recording calls,
   not a mocking framework with expectations.
 - No sleeps and no wall clock (review): time is a parameter (see `antispam.Detector`, the `modlog`
-  embed builders' `now`), tests use fixed times, waits use channels or contexts.
+  embed builders' `now`) and modules take a clock (`now func() time.Time`) in `New`; tests pass a fixed
+  one, and waits use channels or contexts.
 - What needs a unit test and what needs an integration test: [development.md](development.md#testing).
 
 ## Comments

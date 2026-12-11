@@ -16,6 +16,11 @@ With compose, they come from `.env` (copy `.env.example`). A change takes effect
 
 Every invalid value is reported at once and the bot exits with status 1 before connecting to anything.
 
+`cmd/kei-kun/config.go` reads the variables. The bootstrap values (token, guild, database, process
+logging) are checked there; the rest are settings groups, each checked by its owner: the shared group
+(staff roles and log channels, `core.Shared`), anti-spam's (`antispam.Settings`) and logging's
+(`modlog.Settings`). Their messages still name the variables below.
+
 ## Required
 
 | Variable | Description |
@@ -37,7 +42,7 @@ Every invalid value is reported at once and the bot exits with status 1 before c
 
 | Variable | Default | Description |
 |---|---|---|
-| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages count as staff without one. Anti-spam never acts on staff. |
+| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages count as staff without one. Anti-spam never acts on staff. A zero or repeated ID is an error. |
 
 ## Log channels
 

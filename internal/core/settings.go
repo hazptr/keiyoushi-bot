@@ -43,16 +43,22 @@ type LogChannels struct {
 	Mod           snowflake.ID // bans, unbans, kicks, timeouts, cases and anti-spam alerts
 }
 
-// Validate reports zero or repeated staff roles.
+// String describes the channels for the startup log.
+func (c LogChannels) String() string {
+	return fmt.Sprintf("messages=%d members=%d member_updates=%d mod=%d", c.Messages, c.Members, c.MemberUpdates, c.Mod)
+}
+
+// Validate reports zero or repeated staff roles. Until settings have keys of their own (D0),
+// the messages name the environment variable.
 func (s Shared) Validate() error {
 	seen := make(map[snowflake.ID]bool, len(s.StaffRoles))
 	var errs []error
 	for _, id := range s.StaffRoles {
 		switch {
 		case id == 0:
-			errs = append(errs, errors.New("staff roles: zero role ID"))
+			errs = append(errs, errors.New("STAFF_ROLE_IDS: zero role ID"))
 		case seen[id]:
-			errs = append(errs, fmt.Errorf("staff roles: %d listed twice", id))
+			errs = append(errs, fmt.Errorf("STAFF_ROLE_IDS: %d listed twice", id))
 		}
 		seen[id] = true
 	}

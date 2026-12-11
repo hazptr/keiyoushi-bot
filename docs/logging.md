@@ -6,6 +6,11 @@ handling is in `modlog.go`.
 
 Only events from `GUILD_ID` are handled. Log posts never ping anyone (allowed mentions are empty).
 
+Message events (create, edit, delete, bulk delete) are handled per channel in gateway order, one at a
+time, so a message's edit or delete always finds what its create cached; member events per user. Its
+`/status` row shows the estimated number of cached messages (Postgres's planner estimate, refreshed by
+autovacuum; "not counted yet" on a fresh table) and is Down when the cache can't be read.
+
 ## Categories
 
 | Category | Channel variable | Logged |
@@ -27,7 +32,7 @@ every message it sees in `message_cache`:
   size, type), created and edited times.
 - An edit overwrites content, attachments, edited time and author username.
 - A delete leaves the row in place.
-- At start and then every hour, rows created more than `MESSAGE_CACHE_TTL` (default 7 days) ago are
+- At start and then every hour (the `purge` job), rows created more than `MESSAGE_CACHE_TTL` (default 7 days) ago are
   deleted. A zero or negative TTL empties the cache on each run, so keep it positive.
 
 Only messages sent while the bot was running are in the cache. Attachment URLs are Discord CDN links and
@@ -93,6 +98,29 @@ Each shows the member (username if still in the member cache), the moderator and
 Shadow mode does not apply to logging: it logs the same either way. The anti-spam bans and timeouts
 taken in live mode show up here like any other mod action.
 
+## Posting
+
+Posts go through `internal/logpost`, which every feature shares. A handler queues its post and moves on;
+each log channel has its own sender, so a slow or rate-limited channel holds up neither the handlers nor
+the other channels.
+
+- Each channel's posts go out in the order they were queued. Up to 1000 wait per channel; beyond that
+  new posts are dropped, counted, and warned about in the process log (at most once a minute).
+- Consecutive posts that are embeds only are combined: up to 10 embeds and 6000 characters of embed
+  text per message (Discord's limits). Under load several log entries therefore share one message. A
+  post with content, a file or a ping, and one with more than 10 embeds, goes out on its own (split
+  into messages of 10 embeds).
+- Each message has 30 seconds, including any wait for Discord's rate limit.
+- At shutdown the bot first lets the modules finish (up to 10 s), then sends what is still queued (up
+  to 5 s); what is left after that is discarded and the number logged.
+- A post offered by a handler whose context was cancelled (the bot shutting down) is dropped; one whose
+  handler only ran out of time is still sent, so an action that timed out still gets its alert.
+- A failure or panic while sending (including in a post's callback) is logged with the channel and
+  counted; the sender goes on with the next post.
+- Its `/status` row (`logpost`) shows the posts queued and dropped and the messages sent and failed (a
+  post can need several messages, and coalesced posts share one). It is Degraded, with the reason,
+  while posts are being dropped, and after a failed message until the next one goes out.
+
 ## Configuration
 
 `LOG_CHANNEL_ID`, `LOG_CHANNEL_MESSAGES`, `LOG_CHANNEL_MEMBERS`, `LOG_CHANNEL_MEMBER_UPDATES`,
@@ -111,10 +139,10 @@ taken in live mode show up here like any other mod action.
 
 ## Failure behaviour
 
-- Each event is handled in its own goroutine with a 30-second budget. Events are handled concurrently, so
-  an edit or delete arriving right after the create can be processed before the create is cached and be
-  logged as not cached.
+- Each event has a 30-second budget from when its turn comes. Events of one channel (messages) or one
+  user (members) are handled in order; different channels and users are handled concurrently.
 - A cache read failure is logged at error level and the event is logged as if the message weren't cached.
   A cache write failure is logged; the log post still goes out.
-- A failed post is logged at error level (with the channel) and not retried.
+- A failed post is logged at error level (with the channel) and not retried. All failures of one event
+  are logged together, once.
 - A failed purge is logged, except during shutdown; the next run tries again.

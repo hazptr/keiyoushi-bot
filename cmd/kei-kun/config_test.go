@@ -28,13 +28,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Shadow {
+	if !c.Antispam.Shadow {
 		t.Error("shadow mode must default on")
 	}
-	if c.HoneypotAction != antispam.ActionBan || c.HoneypotDeleteSpan != time.Hour {
-		t.Errorf("honeypot defaults: %v %v", c.HoneypotAction, c.HoneypotDeleteSpan)
+	if c.Antispam.HoneypotAction != antispam.ActionBan || c.Antispam.HoneypotDeleteSpan != time.Hour {
+		t.Errorf("honeypot defaults: %v %v", c.Antispam.HoneypotAction, c.Antispam.HoneypotDeleteSpan)
 	}
-	if c.DupChannels != 3 || c.DupWindow != 30*time.Second || c.CacheTTL != 7*24*time.Hour {
+	if c.Antispam.Dup.Channels != 3 || c.Antispam.Dup.Window != 30*time.Second || c.Modlog.CacheTTL != 7*24*time.Hour {
 		t.Errorf("defaults: %+v", c)
 	}
 }
@@ -50,11 +50,11 @@ func TestLoadConfigLogChannelFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Logs.Messages != 1 || c.Logs.Members != 1 || c.Logs.MemberUpdates != 1 || c.Logs.Mod != 2 {
-		t.Errorf("logs: %+v", c.Logs)
+	if l := c.Shared.Logs; l.Messages != 1 || l.Members != 1 || l.MemberUpdates != 1 || l.Mod != 2 {
+		t.Errorf("logs: %+v", l)
 	}
-	if len(c.StaffRoles) != 2 || c.Shadow {
-		t.Errorf("staff %v shadow %v", c.StaffRoles, c.Shadow)
+	if len(c.Shared.StaffRoles) != 2 || c.Antispam.Shadow {
+		t.Errorf("staff %v shadow %v", c.Shared.StaffRoles, c.Antispam.Shadow)
 	}
 }
 
@@ -91,6 +91,8 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"duplicate timeout zero", map[string]string{"DUPLICATE_TIMEOUT": "0s"}, "DUPLICATE_TIMEOUT"},
 		{"duplicate timeout under 1s", map[string]string{"DUPLICATE_TIMEOUT": "999ms"}, "DUPLICATE_TIMEOUT"},
 		{"duplicate timeout over 28 days", map[string]string{"DUPLICATE_TIMEOUT": "672h1s"}, "DUPLICATE_TIMEOUT"},
+		{"zero staff role", map[string]string{"STAFF_ROLE_IDS": "1, 0"}, "STAFF_ROLE_IDS"},
+		{"repeated staff role", map[string]string{"STAFF_ROLE_IDS": "1, 1"}, "STAFF_ROLE_IDS"},
 	}
 	for _, c := range cases {
 		m := base()

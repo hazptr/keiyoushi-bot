@@ -128,11 +128,16 @@ func purgeMessages(ctx context.Context, q db.DBTX, cutoff time.Time) (int64, err
 	return tag.RowsAffected(), nil
 }
 
-// countMessages returns how many messages are cached.
-func countMessages(ctx context.Context, q db.DBTX) (int64, error) {
-	var n int64
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM message_cache`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count cached messages: %w", err)
+// estimateMessages returns the planner's estimate of the cached messages, which Postgres keeps
+// up to date with autovacuum; counting the rows would scan the table. It reports false until
+// the table was first analysed.
+func estimateMessages(ctx context.Context, q db.DBTX) (int64, bool, error) {
+	var n float64
+	if err := q.QueryRow(ctx, `SELECT reltuples FROM pg_class WHERE oid = to_regclass('message_cache')`).Scan(&n); err != nil {
+		return 0, false, fmt.Errorf("estimate cached messages: %w", err)
 	}
-	return n, nil
+	if n < 0 {
+		return 0, false, nil
+	}
+	return int64(n), true, nil
 }

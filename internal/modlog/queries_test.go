@@ -151,7 +151,7 @@ func TestQueryPurgeMessages(t *testing.T) {
 	}
 }
 
-func TestQueryCountMessages(t *testing.T) {
+func TestQueryEstimateMessages(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
 	ctx := t.Context()
@@ -162,7 +162,13 @@ func TestQueryCountMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := countMessages(ctx, pool); err != nil || n != 3 {
-		t.Errorf("count = %d, %v; want 3", n, err)
+	if n, ok, err := estimateMessages(ctx, pool); err != nil || ok {
+		t.Errorf("before ANALYZE: %d, %v, %v; want not known yet", n, ok, err)
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE message_cache`); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok, err := estimateMessages(ctx, pool); err != nil || !ok || n != 3 {
+		t.Errorf("estimate = %d, %v, %v; want 3", n, ok, err)
 	}
 }

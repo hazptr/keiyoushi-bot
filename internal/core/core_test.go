@@ -150,3 +150,11 @@ func TestStrings(t *testing.T) {
 		t.Errorf("strings = %v, want %s", got, want)
 	}
 }
+
+func TestLogChannelsString(t *testing.T) {
+	t.Parallel()
+	c := core.LogChannels{Messages: 1, Members: 2, MemberUpdates: 3, Mod: 4}
+	if got := c.String(); got != "messages=1 members=2 member_updates=3 mod=4" {
+		t.Errorf("String() = %q", got)
+	}
+}

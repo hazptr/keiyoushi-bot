@@ -1,0 +1,144 @@
+// Package status answers /status: the bot's version, uptime, gateway latency and a line per
+// module from the host's health report.
+package status
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/omit"
+
+	"github.com/hazptr/kei-kun/internal/core"
+	"github.com/hazptr/kei-kun/internal/discordfmt"
+)
+
+// Discord's limits for one embed: fields, and characters of all its text together.
+const (
+	maxFields = 25
+	maxChars  = 6000
+)
+
+// healthReader is the host's health report (host.Host).
+type healthReader interface {
+	Health(ctx context.Context) []core.ModuleHealth
+}
+
+// latency is the gateway's heartbeat latency (the client's gateway).
+type latency interface {
+	Latency() time.Duration
+}
+
+// Module is the status command.
+type Module struct {
+	version string
+	started time.Time
+	health  healthReader
+	gateway latency
+}
+
+var _ core.Commander = (*Module)(nil)
+
+// New returns the module for the bot's version, started at started.
+func New(version string, started time.Time, h healthReader, gw latency) *Module {
+	return &Module{version: version, started: started, health: h, gateway: gw}
+}
+
+// Name implements core.Module.
+func (m *Module) Name() string { return "status" }
+
+// Commands implements core.Commander: /status, for staff.
+func (m *Module) Commands() []core.Command {
+	return []core.Command{{
+		Create: discord.SlashCommandCreate{
+			Name:                     "status",
+			Description:              "Show the bot's status",
+			DefaultMemberPermissions: omit.NewPtr(discord.PermissionManageMessages),
+			Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
+		},
+		Mount: func(r handler.Router) { r.SlashCommand("/status", m.slash) },
+	}}
+}
+
+// slash defers first: the health report asks every Reporter, each allowed 2 s.
+func (m *Module) slash(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := e.DeferCreateMessage(true); err != nil {
+		return fmt.Errorf("defer /status: %w", err)
+	}
+	embed := Embed(m.version, m.started, m.gateway.Latency(), m.health.Health(e.Ctx))
+	if _, err := e.UpdateInteractionResponse(discord.NewMessageUpdate().WithEmbeds(embed)); err != nil {
+		return fmt.Errorf("answer /status: %w", err)
+	}
+	return nil
+}
+
+// Embed builds the status embed: version, uptime, gateway ping, then a field per health row,
+// as many as fit Discord's limits. The colour is the worst state of any row.
+func Embed(version string, started time.Time, ping time.Duration, rows []core.ModuleHealth) discord.Embed {
+	worst := core.StateOK
+	for i := range rows {
+		worst = max(worst, rows[i].Health.State)
+	}
+	color := map[core.State]int{
+		core.StateOK: discordfmt.ColorBlue, core.StateDegraded: discordfmt.ColorOrange, core.StateDown: discordfmt.ColorRed,
+	}[worst]
+	e := discord.NewEmbed().
+		WithTitle("kei-kun "+version).
+		WithColor(color).
+		AddField("Up since", discordfmt.Relative(started), true).
+		AddField("Gateway ping", ping.Round(time.Millisecond).String(), true)
+	chars := utf8.RuneCountInString(e.Title)
+	for _, f := range e.Fields {
+		chars += utf8.RuneCountInString(f.Name) + utf8.RuneCountInString(f.Value)
+	}
+	for i := range rows {
+		value := discordfmt.Truncate(rowText(&rows[i]), 1024)
+		chars += utf8.RuneCountInString(rows[i].Module) + utf8.RuneCountInString(value)
+		if len(e.Fields) == maxFields || chars > maxChars {
+			break
+		}
+		e = e.AddField(rows[i].Module, value, false)
+	}
+	return e
+}
+
+// rowText is one row: its state and detail (escaped: it may quote an error), its own fields, and what the host counted (zero
+// counts left out).
+func rowText(r *core.ModuleHealth) string {
+	lines := []string{r.Health.State.String()}
+	if r.Health.Detail != "" {
+		lines[0] += ": " + discordfmt.Escape(r.Health.Detail)
+	}
+	fields := make([]string, 0, len(r.Health.Fields))
+	for _, f := range r.Health.Fields {
+		fields = append(fields, f.Name+" "+f.Value)
+	}
+	if len(fields) > 0 {
+		lines = append(lines, strings.Join(fields, " · "))
+	}
+	var stats []string
+	for _, s := range []struct {
+		name string
+		n    int64
+	}{
+		{"handled", r.Host.Handled},
+		{"errors", r.Host.Errors},
+		{"panics", r.Host.Panics},
+		{"queued", r.Host.Queued},
+		{"dropped", r.Host.Dropped},
+		{"discarded", r.Host.Discarded},
+		{"job restarts", r.Host.JobRestarts},
+	} {
+		if s.n != 0 {
+			stats = append(stats, fmt.Sprintf("%s %d", s.name, s.n))
+		}
+	}
+	if len(stats) > 0 {
+		lines = append(lines, strings.Join(stats, " · "))
+	}
+	return strings.Join(lines, "\n")
+}

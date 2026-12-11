@@ -108,6 +108,11 @@ Rules the host relies on:
 - **Settings per use.** Read `settings.Current()` once per handler call (one snapshot), or rebuild what
   depends on it when it changes; never copy settings into a field in `New`. Each module's `Settings`
   validates itself; shared settings come as `core.Source[core.Shared]`.
+- **Time from a clock.** Take `now func() time.Time` in `New` (`main` passes `time.Now`) and never call
+  `time.Now()` in a handler or job, so tests pin every timestamp.
+- **Log posts are queued.** Post to log channels through `logpost` (`Enqueue` returns at once; the post
+  goes out later, in order, possibly sharing a message with neighbouring embed-only posts). Don't post
+  to log channels with REST yourself.
 - **Shadow mode never drops or claims.** A chain step that detects something in shadow mode logs it
   and returns `core.Pass`.
 
@@ -279,16 +284,21 @@ own (`-- owner:` lines).
 **Discord side effects** (bans, posts) are tested with `internal/discordtest`: `discordtest.Rest`
 records every REST call (method, IDs, audit log reason, whether a deadline was set and whether
 the context had already ended, message and files; interaction edits through `Edits`)
-and fails chosen calls on request (`Fail`, `FailWhere`); `discordtest.Client(r)` is a real `bot.Client`
+and fails chosen calls on request (`Fail`, `FailWhere`) or holds them until their context ends
+(`Block`, a request stuck on a rate limit); `discordtest.Client(r)` is a real `bot.Client`
 around it whose caches hold the bot's own user, so `ID()` works; `GuildMessage`, `MemberJoin`,
 `AuditLogEntry`, … build the events disgo dispatches, and `Slash`/`Interaction` build interactions
 from Discord's JSON with a recording responder. The characterisation tests of `antispam` and `modlog`
-(`honeypot_test.go`, `duplicates_test.go`, `messages_test.go`, `members_test.go`) drive each
-listener's `OnEvent` this way against `testdb`, and pin the REST calls, rows and alerts of every path.
-Only their `newHarness` knows how a service is built: features take `discordtest.Rest` (through
-`logpost.New(r, log)` for posts), `client.Caches` and the client itself (`ID()`) like `main` passes
-the real ones.
+(`honeypot_test.go`, `duplicates_test.go`, `messages_test.go`, `members_test.go`) send events this way
+through a real host with `Inline: true` against `testdb`, flush the queued log posts after each event
+(`logpost.Poster.Flush`), and pin the REST calls, rows, alerts, timestamps (a fixed clock) and the exact
+number of error-level log records of every path. Only their `newHarness` knows how a module is built:
+modules take `discordtest.Rest` (through `logpost.New(r, clock, log)` for posts), `client.Caches`, the
+client itself (`ID()`) and the clock like `main` passes the real ones.
 Both helper packages are test-only (depguard rule `test-only`).
+
+Log posts are queued: a test that checks posts calls `Flush` on its `logpost.Poster` (built without the
+send job) before reading `discordtest.Rest`. Posts flushed together are coalesced as in production.
 
 **Modules** are tested by calling their handlers directly (`m.onDelete(ctx, ev)`, `m.OnMessage(ctx,
 msg)`) with `discordtest`. Dispatch (ordering, shards, drops, timeouts, the chain, interaction replies,

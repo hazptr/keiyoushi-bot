@@ -38,7 +38,7 @@ func TestHoneypot(t *testing.T) {
 		wantColor int
 		wantError string // the hit's error and the alert's Error field
 		wantCase  bool
-		wantErrs  bool // error-level log records
+		wantErrs  int // error-level log records
 	}{
 		{
 			name: "ban", action: ActionBan,
@@ -53,18 +53,18 @@ func TestHoneypot(t *testing.T) {
 		{
 			name: "ban fails", action: ActionBan, fail: map[string]error{"AddBan": errBan},
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: ban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: true,
+			wantTitle: "Honeypot: ban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
 		},
 		{
 			name: "softban: ban fails, no unban", action: ActionSoftban, fail: map[string]error{"AddBan": errBan},
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: softban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: true,
+			wantTitle: "Honeypot: softban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
 		},
 		{
 			// Slice-1 behaviour: the member stays banned and no case is opened.
 			name: "softban: unban fails", action: ActionSoftban, fail: map[string]error{"DeleteBan": errBan},
 			wantCalls: []string{"AddBan", "DeleteBan", "CreateMessage"},
-			wantTitle: "Honeypot: softban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: true,
+			wantTitle: "Honeypot: softban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
 		},
 		{
 			name: "shadow ban", shadow: true, action: ActionBan,
@@ -83,17 +83,17 @@ func TestHoneypot(t *testing.T) {
 		{
 			name: "alert post fails", action: ActionBan, fail: map[string]error{"CreateMessage": errBan},
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: banned", wantColor: colorRed, wantCase: true, wantErrs: true,
+			wantTitle: "Honeypot: banned", wantColor: colorRed, wantCase: true, wantErrs: 1,
 		},
 		{
 			name: "case insert fails", action: ActionBan, reject: "cases",
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: banned", wantColor: colorRed, wantErrs: true,
+			wantTitle: "Honeypot: banned", wantColor: colorRed, wantErrs: 1,
 		},
 		{
 			name: "hit insert fails", action: ActionBan, reject: "honeypot_hits",
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: banned", wantColor: colorRed, wantCase: true, wantErrs: true,
+			wantTitle: "Honeypot: banned", wantColor: colorRed, wantCase: true, wantErrs: 1,
 		},
 	}
 	for _, tt := range tests {
@@ -113,13 +113,11 @@ func TestHoneypot(t *testing.T) {
 			}
 			m := message(1, honeypotCh, spamText)
 
-			from := time.Now()
 			h.send(m)
-			to := time.Now()
 
 			checkHoneypotCalls(t, h, tt.wantCalls, tt.action)
-			if got := h.logs.errors() > 0; got != tt.wantErrs {
-				t.Errorf("error logs = %d, want any: %v", h.logs.errors(), tt.wantErrs)
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
 			}
 
 			cases := h.cases(t)
@@ -167,7 +165,7 @@ func TestHoneypot(t *testing.T) {
 			if tt.wantError != "" {
 				want = want.AddField("Error", tt.wantError, false)
 			}
-			checkAlert(t, h, want, "", &discord.AllowedMentions{}, from, to)
+			checkAlert(t, h, want, "", &discord.AllowedMentions{})
 		})
 	}
 }
@@ -196,9 +194,7 @@ func checkHoneypotCalls(tb testing.TB, h *harness, want []string, act Action) {
 }
 
 // checkAlert checks the one message posted to the alert channel.
-func checkAlert(tb testing.TB, h *harness, want discord.Embed, content string, mentions *discord.AllowedMentions,
-	from, to time.Time,
-) {
+func checkAlert(tb testing.TB, h *harness, want discord.Embed, content string, mentions *discord.AllowedMentions) {
 	tb.Helper()
 	created := h.rest.Created()
 	if len(created) != 1 {
@@ -217,7 +213,7 @@ func checkAlert(tb testing.TB, h *harness, want discord.Embed, content string, m
 	if len(c.Message.Embeds) != 1 || len(c.Files) != 0 {
 		tb.Fatalf("alert has %d embeds and %d files, want one embed", len(c.Message.Embeds), len(c.Files))
 	}
-	checkEmbed(tb, c.Message.Embeds[0], want, from, to)
+	checkEmbed(tb, c.Message.Embeds[0], want)
 }
 
 func TestHoneypotAttachmentsAndEmptyText(t *testing.T) {
@@ -229,9 +225,7 @@ func TestHoneypotAttachmentsAndEmptyText(t *testing.T) {
 		{ID: 502, Filename: "b.exe", URL: "https://cdn.example/b.exe", Size: 7},
 	}
 
-	from := time.Now()
 	h.send(m)
-	to := time.Now()
 
 	hits := h.hits(t)
 	wantAtt := `[{"id": "501", "url": "https://cdn.example/a.png", "size": 2048, "filename": "a.png"}, ` +
@@ -244,7 +238,7 @@ func TestHoneypotAttachmentsAndEmptyText(t *testing.T) {
 		WithColor(colorRed).
 		WithDescription(fmt.Sprintf("<@%d> spam_bot (`%d`) in <#%d>\n*(no text)*", userID, userID, honeypotCh)).
 		AddField("Attachments", "a.png https://cdn.example/a.png\nb.exe https://cdn.example/b.exe\n", false)
-	checkAlert(t, h, want, "", &discord.AllowedMentions{}, from, to)
+	checkAlert(t, h, want, "", &discord.AllowedMentions{})
 }
 
 func TestHoneypotCasesAreNumbered(t *testing.T) {

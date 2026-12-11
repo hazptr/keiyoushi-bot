@@ -8,31 +8,39 @@ Decisions behind this shape are recorded in [adr/](adr/README.md).
 
 On start, `cmd/kei-kun/main.go`:
 
-1. reads and validates the environment ([configuration.md](configuration.md)); any error exits with status 1;
+1. reads and validates the environment ([configuration.md](configuration.md)): the bootstrap values, then
+   the shared settings and each module's, each validated by its owner; any error exits with status 1;
 2. sets up the slog logger (JSON or text on stdout) as the process default;
-3. connects to Postgres, retrying once a second for up to a minute;
-4. applies the embedded goose migrations (`internal/db/migrations`), logging each one applied;
-5. builds the disgo client and the slash command router: intents Guilds, Guild Members, Guild Messages,
-   Message Content, Guild Moderation; caches for guilds, channels, roles and members (members of
-   `GUILD_ID` are chunked on connect); disgo's message cache is off, `modlog` keeps its own in Postgres;
-6. builds the shared services (`logpost`, `cases`) and the feature services (`modlog`, `antispam`),
-   handing each the client's REST API, caches and identity it uses, and adds the features as listeners;
-7. registers the slash commands as guild commands for `GUILD_ID` (overwriting the set there);
-8. opens the gateway and starts the hourly message-cache purge;
-9. runs until SIGINT or SIGTERM, then waits for the purge job to stop, closes the gateway (10 s budget)
-   and closes the database pool.
+3. connects to Postgres, retrying once a second for up to a minute, and applies the embedded goose
+   migrations (`internal/db/migrations`), logging each one applied;
+4. builds the disgo client: intents Guilds, Guild Members, Guild Messages, Message Content, Guild
+   Moderation; caches for guilds, channels, roles and members (members of `GUILD_ID` are chunked on
+   connect); disgo's message cache is off, `modlog` keeps its own in Postgres; events run synchronously,
+   with the `gwext` bulk-delete handler and no listeners yet;
+5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`), handing each
+   its settings source and the client's REST API, caches and identity it uses;
+6. creates the [host](#the-module-host), registers the modules (`logpost` is one too), declares the
+   message chain (`antispam`) and adds the host as the client's only listener;
+7. starts the host (shards and jobs; this fails for a misdeclared chain), registers the host's slash
+   commands as guild commands for `GUILD_ID` (overwriting the set there), and opens the gateway;
+8. runs until SIGINT or SIGTERM (a signal while connecting is a clean stop too), then closes the gateway
+   (5 s), shuts the host down (10 s to drain the modules), closes `logpost` (5 s to send what the modules
+   left), closes the REST client and the pool. Compose allows 25 s (`stop_grace_period`).
+
+`main` holds no commands or handlers and starts no goroutines of its own.
 
 ## Packages
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `cmd/kei-kun` | Config from the environment, wiring, process lifecycle, `/status` command. The only place that knows every feature. | everything below |
-| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)). `decide.go` is pure logic; `antispam.go` is the event listener and side effects; `queries.go` owns `honeypot_hits`. | `db`, `cases`, `logpost`, `discordfmt` |
-| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)). `embeds.go` builds embeds (pure); `modlog.go` handles events and the purge job; `queries.go` owns `message_cache`. | `db`, `logpost`, `discordfmt`, `gwext` |
+| `cmd/kei-kun` | Config from the environment, building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
+| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `antispam.go` is the module and its side effects; `queries.go` owns `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
+| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.go` owns `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
+| `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
-| `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). Built in `0b-host`; modules move onto it in `0b-modules`. | `core`, `gwext`, disgo |
+| `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. | `db` |
-| `internal/logpost` | Posting to log channels: splits embeds into messages of 10, pings nobody unless the post says so, a zero channel is off, failures are logged here. Sends synchronously for now (queues and coalescing come with the module host, ADR 0003). | disgo |
+| `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
 | `internal/db` | The pgx pool (`Open`), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
@@ -42,8 +50,8 @@ On start, `cmd/kei-kun/main.go`:
 Each feature reaches Discord through small interfaces it declares itself (the REST calls, cache reads and
 bot identity it uses), satisfied by the disgo client's `Rest`, `Caches` and the client; handlers never
 take the client from the event (forbidigo). Handlers have the shape `func(ctx, *events.X) error`: a
-failed step doesn't stop the later ones, the failures are joined and returned, and the listener's
-`OnEvent` logs them once.
+failed step doesn't stop the later ones, the failures are joined and returned, and the host logs them
+once. Handlers take the time from an injected clock (`now func() time.Time`), so tests pin timestamps.
 
 Pure decision logic lives apart from code that calls Discord or the database, so it can be
 table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) and do no I/O.
@@ -52,7 +60,7 @@ table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) an
 
 Packages under `internal/` are in one of two layers:
 
-- **Feature packages** (`antispam`, `modlog`; later `mod`, `tags`, …) each own one feature: its
+- **Feature packages** (`antispam`, `modlog`, `status`; later `mod`, `tags`, …) each own one feature: its
   listeners, commands, jobs and decision logic.
 - **Shared packages** (`core`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
@@ -67,29 +75,10 @@ importing the other.
 `internal/host` sits beside `cmd/kei-kun`, above both layers: it imports `core` and no feature, and
 only `cmd/kei-kun` and tests import it. Features depend on `core`, never on the host.
 
-**Slice 0b in progress** ([ADR 0003](adr/0003-module-architecture.md)): `core` and `host` exist;
-`antispam` and `modlog` become modules and `cmd/kei-kun` only wires modules together in `0b-modules`.
-Until then the binary runs the event flow below; [the module host](#the-module-host) describes the
-flow after.
+## The module host
 
-## Event flow
-
-```
-Discord gateway ──> disgo (async event manager: one goroutine per event)
-                      │  MESSAGE_DELETE_BULK replaced by gwext.GuildMessageDeleteBulk
-                      ├──> handler.Router      slash commands (/status)
-                      ├──> modlog.Service      cache messages, post logs
-                      └──> antispam.Service    honeypot, duplicates
-```
-
-Every listener receives every event and ignores the types and guilds it doesn't handle. Events are
-dispatched asynchronously, so listeners run concurrently and events for the same message are not
-ordered with respect to each other. disgo hands listeners no context: each listener creates its own
-bounded one per event (30 s in `modlog`, 1 min in `antispam`).
-
-### The module host
-
-From `0b-modules`, disgo runs events synchronously and the host is its only listener:
+disgo runs events synchronously and the host ([ADR 0003](adr/0003-module-architecture.md)) is its only
+listener:
 
 ```
 Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order)
@@ -99,7 +88,7 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
                              └──> router            interactions, one goroutine each
 ```
 
-- *- **Shards.** Each module with subscriptions has `Shards` goroutines (default 8, per module with
+- **Shards.** Each module with subscriptions has `Shards` goroutines (default 8, per module with
   `core.Limited`), each with a FIFO of `MaxQueue / Shards` (default 10 000 per module, never more
   shards than that). Events with the same non-zero key go to the same shard, picked by a mixing hash so
   real snowflakes spread, and run in gateway order, one at a time; a zero or nil key goes round-robin
@@ -136,7 +125,13 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
   just finishes. Job owners (`logpost`, the scheduler) keep accepting work after their job's context
   ends, since the shards drain after it.
 
-Database
+Registered today, in this order (the order of `/status`): `logpost` (job `send`, health), `modlog`
+(listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout) and `status`
+(`/status`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
+it caches messages anti-spam drops; anti-spam deleting a copy and `modlog` logging that delete are
+ordered only by Discord.
+
+## Database
 
 Postgres 17, accessed with pgx v5. The schema lives in `internal/db/migrations/*.sql`, one sequence
 embedded in the binary and applied with goose at start. A migration is never edited once it has been
@@ -162,7 +157,8 @@ created up front:
 
 ## Shadow mode
 
-`SHADOW_MODE` (default on) is a process-wide switch read at start. A feature that acts on members or
+`SHADOW_MODE` (default on) is read at start into each acting module's settings (today only
+`antispam.Settings.Shadow`; per module once settings are in the database). A feature that acts on members or
 messages (bans, timeouts, deletes, role changes) must check it and, in shadow mode, do everything except
 the Discord write and the case: detect, record, log and post a grey `[shadow] would …` alert. Features
 that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam.md#shadow-mode).
@@ -177,9 +173,9 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
    table tests, the listener/command code next to it, its queries in its own `queries.go` with
    integration tests (`internal/testdb`), and the Discord calls it makes behind interfaces it declares.
 3. Schema changes: a new migration file starting with `-- owner: <package>`.
-4. Configuration: parse and validate in `cmd/kei-kun/config.go`, document in `.env.example` and
-   [configuration.md](configuration.md).
-5. Wire it in `cmd/kei-kun/main.go`: build it with its dependencies and register it with the host (until
-   `0b-modules` lands, the slice-1 features are still wired by hand there).
+4. Configuration: a `Settings` struct in the feature with its own `Validate`, read from the environment
+   in `cmd/kei-kun/config.go`; document it in `.env.example` and [configuration.md](configuration.md).
+5. Wire it in `cmd/kei-kun/main.go`: build it with its dependencies (`core.Fixed(settings)`, the clock)
+   and register it with the host (a chain step also goes into `h.Chain`).
 6. Respect shadow mode if it acts on members or messages.
 7. Write `docs/<feature>.md`: behaviour, commands, config, permissions, failure behaviour, shadow mode.

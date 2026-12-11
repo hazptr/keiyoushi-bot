@@ -68,6 +68,7 @@ type Rest struct {
 	calls  []Call
 	edits  []discord.MessageUpdate
 	fails  []failure
+	blocks map[string]chan struct{}
 	nextID snowflake.ID
 }
 
@@ -88,6 +89,20 @@ func (r *Rest) FailWhere(method string, err error, match func(Call) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fails = append(r.fails, failure{method: method, match: match, err: err})
+}
+
+// Block makes later calls of method wait until their context (rest.WithCtx) ends and then
+// fail with its error, like a request stuck on Discord's rate limit. Each call sends on the
+// returned channel (buffered for 16) when it starts waiting.
+func (r *Rest) Block(method string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.blocks == nil {
+		r.blocks = make(map[string]chan struct{})
+	}
+	ch := make(chan struct{}, 16)
+	r.blocks[method] = ch
+	return ch
 }
 
 // Calls returns the recorded calls in order, failed ones included.
@@ -129,10 +144,22 @@ func (r *Rest) Created() []Call {
 
 // record stores c and returns the injected error for it, if any.
 func (r *Rest) record(c Call, opts []rest.RequestOpt) error {
-	c.Reason, c.HasDeadline, c.CtxDone = inspect(opts)
+	var ctx context.Context
+	c.Reason, ctx = inspect(opts)
+	if ctx != nil {
+		_, c.HasDeadline = ctx.Deadline()
+		c.CtxDone = ctx.Err() != nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, c)
+	if started, ok := r.blocks[c.Method]; ok && ctx != nil {
+		r.mu.Unlock()
+		started <- struct{}{}
+		<-ctx.Done()
+		r.mu.Lock()
+		return ctx.Err() //nolint:wrapcheck // a fake passing on the context's error, as disgo does
+	}
 	for _, f := range r.fails {
 		if f.method == c.Method && (f.match == nil || f.match(c)) {
 			return f.err
@@ -217,12 +244,12 @@ func (r *Rest) CreateFollowupMessage(_ snowflake.ID, _ string, mc discord.Messag
 }
 
 // inspect applies request options to a scratch request config and reads back the audit log
-// reason, whether a context with a deadline was given and whether it had ended. disgo's config type is unexported,
-// so this goes through reflection; if disgo changes it, this panics in every test that records
-// a call, which is the loud failure wanted.
-func inspect(opts []rest.RequestOpt) (reason string, hasDeadline, ctxDone bool) {
+// reason and the context given (nil if none). disgo's config type is unexported, so this goes
+// through reflection; if disgo changes it, this panics in every test that records a call, which
+// is the loud failure wanted.
+func inspect(opts []rest.RequestOpt) (reason string, ctx context.Context) {
 	if len(opts) == 0 {
-		return "", false, false
+		return "", nil
 	}
 	cfg := reflect.New(reflect.TypeOf(opts[0]).In(0).Elem())
 	rq := &http.Request{Header: http.Header{}, URL: &url.URL{}}
@@ -230,9 +257,8 @@ func inspect(opts []rest.RequestOpt) (reason string, hasDeadline, ctxDone bool) 
 	for _, opt := range opts {
 		reflect.ValueOf(opt).Call([]reflect.Value{cfg})
 	}
-	if ctx, ok := cfg.Elem().FieldByName("Ctx").Interface().(context.Context); ok && ctx != nil {
-		_, hasDeadline = ctx.Deadline()
-		ctxDone = ctx.Err() != nil
+	if c, ok := cfg.Elem().FieldByName("Ctx").Interface().(context.Context); ok && c != nil {
+		ctx = c
 	}
 	// WithReason query-escapes the reason and turns the escaped spaces back into spaces.
 	raw := rq.Header.Get("X-Audit-Log-Reason")
@@ -240,5 +266,5 @@ func inspect(opts []rest.RequestOpt) (reason string, hasDeadline, ctxDone bool) 
 	if err != nil {
 		reason = raw
 	}
-	return reason, hasDeadline, ctxDone
+	return reason, ctx
 }

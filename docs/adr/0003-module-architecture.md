@@ -751,3 +751,28 @@ Not decided here; each needs its own ADR when it is wanted:
     running 10 s or more, and a 2 s bound on each `Reporter`; `chain` and `router` are reserved
     names. Drops not yet warned about are logged a minute after the last warning (by the next
     successful enqueue or `Health`) and at `Shutdown`.
+- 2026-12-11, during `0b-modules`:
+  - **`Start` before the command sync** (§5 step 6): `h.Start(ctx)`, then sync `h.Commands()`, then
+    open the gateway. `Start`'s failures are configuration errors and come before any Discord call; a
+    failed sync or gateway open then takes the full shutdown path. A signal while connecting is a clean
+    stop. Shutdown budgets: gateway 5 s, host 10 s, `logpost` 5 s, REST client 2 s, inside the 25 s.
+  - **`logpost` details.** `Enqueue` never waits (a full queue drops), so its `ctx` only decides whether
+    the post is accepted: one offered after `ctx` was cancelled (shutdown) is dropped and counted, while
+    one whose `ctx` only passed its deadline is accepted, so a ban that waited out its timeout on a rate
+    limit still gets its "FAILED" alert. A panic while sending counts as a failed message. Coalescing merges only
+    embed-only posts (no content, files, mentions or `OnPosted`) of at most 10 embeds, never splits a
+    post, and also keeps each message under Discord's 6000-character embed total. A dispatcher started
+    on the job's context without its cancellation (or on `Close`'s, if the job never ran) runs the
+    per-channel senders; `Close(ctx)` drains after the host and discards what `ctx` leaves. `Flush`
+    sends synchronously for tests, which run without the job.
+  - **Settings validation messages** name the environment variables until D0 gives settings their own
+    keys, so the moved checks report exactly what they did in `config.go`.
+  - **`STAFF_ROLE_IDS` is now validated** (deliberate change): `core.Shared.Validate` rejects a zero or
+    repeated role ID, naming the variable.
+  - **Purge failures** are logged and retried at the next hourly run, as in slice 1, rather than returned
+    for the host's 1 s backoff.
+  - **`/status`** defers (each `Reporter` may take 2 s). Its mode, database and cached-messages fields
+    become rows: `antispam` reports its mode, `modlog` the estimated cache size (Down when the cache
+    can't be read).
+  - **Anti-spam's verdict** is `Drop` whenever it acts in live mode, also when the action failed: the
+    message is spam either way.

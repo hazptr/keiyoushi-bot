@@ -1,4 +1,5 @@
-// Command bot runs the keiyoushi Discord bot.
+// Command kei-kun runs the keiyoushi Discord bot: it reads the configuration, builds the
+// modules and runs them on the host (ADR 0003).
 package main
 
 import (
@@ -8,26 +9,27 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/disgoorg/disgo"
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/cache"
-	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/handler"
-	"github.com/disgoorg/omit"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hazptr/kei-kun/internal/antispam"
 	"github.com/hazptr/kei-kun/internal/cases"
+	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/db"
-	"github.com/hazptr/kei-kun/internal/discordfmt"
 	"github.com/hazptr/kei-kun/internal/gwext"
+	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/status"
 )
 
 // Intents: GuildMembers, MessageContent are privileged (portal toggles); GuildModeration
@@ -37,6 +39,15 @@ const intents = gateway.IntentGuilds |
 	gateway.IntentGuildMessages |
 	gateway.IntentMessageContent |
 	gateway.IntentGuildModeration
+
+// Shutdown budgets. Compose's stop_grace_period (25 s) covers them all: the host's drain plus
+// 15 s for the rest.
+const (
+	gatewayCloseTimeout = 5 * time.Second
+	drainTimeout        = 10 * time.Second
+	postsCloseTimeout   = 5 * time.Second
+	restCloseTimeout    = 2 * time.Second
+)
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
@@ -58,8 +69,9 @@ func run() error {
 	}
 	log := newLogger(cfg)
 	slog.SetDefault(log)
-	log.Info("starting", slog.String("version", version), slog.String("disgo", disgo.Version), slog.Bool("shadow", cfg.Shadow),
-		slog.Uint64("guild", uint64(cfg.GuildID)), slog.String("log_channels", cfg.Logs.String()))
+	log.Info("starting", slog.String("version", version), slog.String("disgo", disgo.Version),
+		slog.Bool("shadow", cfg.Antispam.Shadow), slog.Uint64("guild", uint64(cfg.GuildID)),
+		slog.String("log_channels", cfg.Shared.Logs.String()))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -75,62 +87,121 @@ func run() error {
 		return migErr
 	}
 
-	started := time.Now()
-	router := handler.New()
-	client, err := newClient(cfg, log, router)
+	client, err := newClient(cfg, log)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client.Close(closeCtx)
-		log.Info("disconnected")
-	}()
+	h, posts, err := buildHost(cfg, pool, client, log)
+	if err != nil {
+		return err
+	}
+	client.AddEventListeners(h)
+	if err := h.Start(ctx); err != nil {
+		return fmt.Errorf("start host: %w", err)
+	}
+	defer shutdown(closers{gateway: client.Gateway, host: h, posts: posts, rest: client.Rest, pool: pool}, log)
 
-	posts := logpost.New(client.Rest, log)
-	ml := modlog.New(modlog.Config{
-		GuildID:         cfg.GuildID,
-		Channels:        cfg.Logs,
-		IgnoredChannels: cfg.LogIgnored,
-		CacheTTL:        cfg.CacheTTL,
-	}, pool, posts, client.Caches, client, log)
-	as := antispam.New(antispam.Config{
-		GuildID:            cfg.GuildID,
-		Shadow:             cfg.Shadow,
-		StaffRoles:         cfg.StaffRoles,
-		HoneypotChannel:    cfg.HoneypotChannel,
-		HoneypotAction:     cfg.HoneypotAction,
-		HoneypotDeleteSpan: cfg.HoneypotDeleteSpan,
-		Dup:                antispam.DupConfig{Channels: cfg.DupChannels, Window: cfg.DupWindow},
-		DupMinTextLen:      cfg.DupMinTextLen,
-		DupTimeout:         cfg.DupTimeout,
-		AlertChannel:       cfg.Logs.Mod,
-		AlertRoleID:        cfg.AlertRole,
-	}, pool, cases.NewService(), client.Rest, client.Caches, client, posts, log)
-	router.SlashCommand("/status", statusCommand(cfg, ml, started))
-	client.AddEventListeners(ml, as)
+	if err := connect(ctx, client, h, cfg.GuildID); err != nil {
+		if ctx.Err() != nil { // stopped while connecting: a requested stop, not a failure
+			stop()
+			log.Info("shutting down")
+			return nil
+		}
+		return err
+	}
 
-	if err := handler.SyncCommands(client, commands(), []snowflake.ID{cfg.GuildID}); err != nil {
+	log.Info("running")
+	<-ctx.Done()
+	stop() // from here a second signal kills the process
+	log.Info("shutting down")
+	return nil
+}
+
+// connect registers the host's commands for the guild and opens the gateway.
+func connect(ctx context.Context, client *bot.Client, h *host.Host, guildID snowflake.ID) error {
+	if err := handler.SyncCommands(client, h.Commands(), []snowflake.ID{guildID}, rest.WithCtx(ctx)); err != nil {
 		return fmt.Errorf("register commands: %w", err)
 	}
 	if err := client.OpenGateway(ctx); err != nil {
 		return fmt.Errorf("open gateway: %w", err)
 	}
-
-	// Deferred after pool.Close, so it runs first: the purge job stops before the pool closes.
-	var jobs sync.WaitGroup
-	defer jobs.Wait()
-	jobs.Go(func() { ml.RunPurge(ctx, time.Hour) })
-
-	log.Info("running")
-	<-ctx.Done()
-	log.Info("shutting down")
 	return nil
 }
 
-// newClient builds the disgo client with our intents, caches and gateway handlers.
-func newClient(cfg Config, log *slog.Logger, listeners ...bot.EventListener) (*bot.Client, error) {
+// buildHost builds the services and modules and registers them on a host, which run then adds
+// as the client's only event listener.
+func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, log *slog.Logger,
+) (*host.Host, *logpost.Poster, error) {
+	shared := core.Fixed(cfg.Shared)
+	posts := logpost.New(client.Rest, time.Now, log)
+	ml := modlog.New(core.Fixed(cfg.Modlog), shared, pool, posts, client.Caches, client, time.Now, log)
+	as := antispam.New(core.Fixed(cfg.Antispam), shared, pool, cases.NewService(), client.Rest, client.Caches, client,
+		posts, time.Now, log)
+
+	h := host.New(host.Config{GuildID: cfg.GuildID, Intents: intents}, log)
+	st := status.New(version, time.Now(), h, client.Gateway)
+	if err := h.Register(posts, ml, as, st); err != nil {
+		return nil, nil, fmt.Errorf("register modules: %w", err)
+	}
+	if err := h.Chain(as); err != nil {
+		return nil, nil, fmt.Errorf("chain: %w", err)
+	}
+	return h, posts, nil
+}
+
+// The closers shutdown needs, in the order it calls them.
+type (
+	gatewayCloser interface{ Close(ctx context.Context) }
+	drainer       interface {
+		Shutdown(ctx context.Context) error
+	}
+	postsCloser interface {
+		Close(ctx context.Context) error
+	}
+	restCloser interface{ Close(ctx context.Context) }
+	poolCloser interface{ Close() }
+)
+
+type closers struct {
+	gateway gatewayCloser // the client's gateway
+	host    drainer       // host.Host
+	posts   postsCloser   // logpost.Poster
+	rest    restCloser    // the client's REST client
+	pool    poolCloser    // the database pool
+}
+
+// shutdown stops in order: the gateway (no new events), the host (drains the modules within
+// drainTimeout), the log posts the modules left (including those posted while draining), the
+// REST client they went out on, then the pool. Each step has its own budget: the signal context
+// has already ended.
+func shutdown(c closers, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayCloseTimeout)
+	c.gateway.Close(ctx)
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), drainTimeout)
+	if err := c.host.Shutdown(ctx); err != nil {
+		log.ErrorContext(ctx, "shut down host", slog.Any("err", err))
+	}
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), postsCloseTimeout)
+	if err := c.posts.Close(ctx); err != nil {
+		log.ErrorContext(ctx, "close log posts", slog.Any("err", err))
+	}
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), restCloseTimeout)
+	c.rest.Close(ctx)
+	cancel()
+	c.pool.Close() // run's deferred Close, for the paths before the host started, is then a no-op
+	log.Info("stopped")
+}
+
+// newClient builds the disgo client with our intents, caches and gateway handlers. Events run
+// synchronously on the gateway loop: the host, added later as the only listener, queues them
+// without blocking.
+func newClient(cfg Config, log *slog.Logger) (*bot.Client, error) {
 	client, err := disgo.New(cfg.Token,
 		bot.WithLogger(log),
 		bot.WithGatewayConfigOpts(gateway.WithIntents(intents)),
@@ -138,14 +209,13 @@ func newClient(cfg Config, log *slog.Logger, listeners ...bot.EventListener) (*b
 		// our own Postgres cache instead of disgo's.
 		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers)),
 		bot.WithMemberChunkingFilter(bot.MemberChunkingFilterIncludeGuildIDs(cfg.GuildID)),
-		bot.WithEventManagerConfigOpts(
-			bot.WithGatewayHandlers(gwext.Handlers()),
-			bot.WithAsyncEventsEnabled(),
-		),
-		bot.WithEventListeners(listeners...),
+		bot.WithEventManagerConfigOpts(bot.WithGatewayHandlers(gwext.Handlers())),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("build client: %w", err)
+	}
+	if client.Gateway == nil {
+		return nil, errors.New("build client: no gateway")
 	}
 	return client, nil
 }
@@ -156,49 +226,4 @@ func newLogger(cfg Config) *slog.Logger {
 		return slog.New(slog.NewTextHandler(os.Stdout, opts))
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
-}
-
-const staffPerms = discord.PermissionManageMessages
-
-// commands are the slash commands registered for the guild.
-func commands() []discord.ApplicationCommandCreate {
-	return []discord.ApplicationCommandCreate{
-		discord.SlashCommandCreate{
-			Name:                     "status",
-			Description:              "Show the bot's status",
-			DefaultMemberPermissions: omit.NewPtr(staffPerms),
-			Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
-		},
-	}
-}
-
-// cacheCounter counts cached messages (modlog.Service).
-type cacheCounter interface {
-	CachedCount(ctx context.Context) (int64, error)
-}
-
-func statusCommand(cfg Config, counter cacheCounter, started time.Time) handler.SlashCommandHandler {
-	return func(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-		dbState := "ok"
-		cached, err := counter.CachedCount(e.Ctx)
-		if err != nil {
-			dbState = "error: " + err.Error()
-			if errors.Is(err, context.DeadlineExceeded) {
-				dbState = "timeout"
-			}
-		}
-		mode := "live"
-		if cfg.Shadow {
-			mode = "shadow (anti-spam only logs)"
-		}
-		embed := discord.NewEmbed().
-			WithTitle("kei-kun "+version).
-			WithColor(discordfmt.ColorBlue).
-			AddField("Mode", mode, true).
-			AddField("Up since", discordfmt.Relative(started), true).
-			AddField("Database", dbState, true).
-			AddField("Cached messages", fmt.Sprint(cached), true).
-			AddField("Gateway ping", e.Client().Gateway.Latency().Round(time.Millisecond).String(), true) //nolint:forbidigo // /status becomes a module in 0b-modules
-		return e.CreateMessage(discord.NewMessageCreate().WithEmbeds(embed).WithEphemeral(true))
-	}
 }

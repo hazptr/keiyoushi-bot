@@ -46,7 +46,11 @@ func (r *Responses) All() []Response {
 func (r *Responses) respond(t discord.InteractionResponseType, data discord.InteractionResponseData,
 	opts ...rest.RequestOpt,
 ) error {
-	_, hasDeadline, ctxDone := inspect(opts)
+	var hasDeadline, ctxDone bool
+	if _, ctx := inspect(opts); ctx != nil {
+		_, hasDeadline = ctx.Deadline()
+		ctxDone = ctx.Err() != nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.all = append(r.all, Response{Type: t, Data: data, HasDeadline: hasDeadline, CtxDone: ctxDone})

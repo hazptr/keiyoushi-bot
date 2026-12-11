@@ -4,6 +4,10 @@ Package `internal/antispam`. Replaces Honeypot. Two independent checks run on ev
 `GUILD_ID`: the **honeypot channel** and the **cross-channel duplicate detector**. Decision logic is in
 `decide.go` (pure, unit-tested); Discord and database side effects are in `antispam.go`.
 
+Anti-spam is the first step of the message chain ([architecture.md](architecture.md#the-module-host)).
+A message it acts on (live mode) is dropped from the chain, so later steps never answer or count spam;
+in shadow mode it always passes the message on. Its `/status` row shows the mode.
+
 ## Who is checked
 
 Anti-spam looks only at message creates (not edits). It skips a message entirely, with neither check,
@@ -106,14 +110,15 @@ role is at or above the bot's.
 
 ## Failure behaviour
 
-- Each message is handled in its own goroutine with a one-minute budget for all its Discord and database
-  calls.
+- Messages are handled per author in arrival order, one at a time, with a one-minute budget for all of a
+  message's Discord and database calls (from when its turn comes).
 - A failed ban/unban is recorded in the hit (`error`), logged at error level and shown in the alert; no
   case is opened. A failed timeout or delete is listed in the alert's *Errors* field and the process log.
   Nothing is retried.
 - A failed case insert or `honeypot_hits` insert is logged at error level; the action and the alert still
-  go ahead.
-- With no mod log channel configured, actions still happen and only the process log records them. A failed
-  alert post is logged at error level.
-- Several honeypot messages from one user in quick succession are handled independently (one ban attempt,
-  case, hit and alert each).
+  go ahead. All failures of one message are logged together, once.
+- Alerts are queued for the mod log channel and posted in order (see
+  [logging.md](logging.md#posting)). With no mod log channel configured, actions still happen and only the
+  process log records them. A failed alert post is logged at error level.
+- Several honeypot messages from one user in quick succession are handled one after another but
+  independently (one ban attempt, case, hit and alert each).

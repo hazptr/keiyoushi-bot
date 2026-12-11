@@ -13,8 +13,10 @@ This slice has:
   from the audit log, which shows the moderator and reason.
 - **Shadow mode** (`SHADOW_MODE=true`, the default). Anti-spam posts `[shadow] would ...` alerts and takes
   no action. Run it this way next to the old bots first.
-- `/status` shows the mode, uptime, database and gateway state, only to the member who runs it. By default only
-  members with Manage Messages can use it; *Server Settings → Integrations* can change who may.
+- `/status` shows the uptime, gateway latency and a line per module (anti-spam's mode, the cached
+  message count, queued log posts and failed messages, events handled and failed), only to the member who runs
+  it. By default only members with Manage Messages can use it; *Server Settings → Integrations* can
+  change who may.
 
 Mod commands, tags, auto responses, sticky messages and levels come in later slices. Their tables are
 already in the schema.
@@ -53,11 +55,13 @@ right-click → Copy ID. Every variable, its default and its limits: [docs/confi
 
 ```sh
 docker compose up -d --build
-docker compose logs -f bot
+docker compose logs -f kei-kun
 ```
 
-On start the bot waits for Postgres, applies the embedded migrations (goose), registers the slash commands
-as guild commands for `GUILD_ID` and connects to the gateway. `docker compose down` stops it cleanly.
+On start the bot waits for Postgres, applies the embedded migrations (goose), starts its modules,
+registers the slash commands as guild commands for `GUILD_ID` and connects to the gateway. `docker
+compose down` stops it cleanly: it disconnects, lets the modules finish what they are doing (up to 10 s),
+sends the queued log posts and exits, within compose's 25-second grace period.
 
 Going live: set `SHADOW_MODE=false` in `.env`, then run `docker compose up -d`.
 
