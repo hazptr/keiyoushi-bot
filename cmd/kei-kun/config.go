@@ -94,7 +94,9 @@ func (r *envReader) integer(key string, def int) int {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
+		// The default keeps settings validation from reporting the variable a second time.
 		r.errs = append(r.errs, fmt.Errorf("%s: %w", key, err))
+		return def
 	}
 	return n
 }
@@ -106,7 +108,9 @@ func (r *envReader) duration(key string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
+		// As in integer: the default keeps validation from reporting it again.
 		r.errs = append(r.errs, fmt.Errorf("%s: %w", key, err))
+		return def
 	}
 	return d
 }

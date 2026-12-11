@@ -34,7 +34,7 @@ On start, `cmd/kei-kun/main.go`:
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/kei-kun` | Config from the environment, building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
-| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `antispam.go` is the module and its side effects; `queries.go` owns `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
+| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `queries.go` owns `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.go` owns `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
@@ -153,7 +153,7 @@ created up front:
 | `00006_sticky.sql` | `sticky` (slice 8) | `stickies` | sticky messages |
 | `00007_levels.sql` | `levels` (slices 10–11) | `xp`, `level_roles` | levels |
 | `00008_modlog.sql` | `modlog` | `message_cache` | content for delete/edit logs, purged after the TTL |
-| `00009_antispam.sql` | `antispam` | `honeypot_hits` | every honeypot message, live or shadow |
+| `00009_antispam.sql` | `antispam` | `honeypot_hits` | every honeypot message acted on (one per burst), live or shadow |
 
 ## Shadow mode
 

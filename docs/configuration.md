@@ -42,7 +42,7 @@ logging) are checked there; the rest are settings groups, each checked by its ow
 
 | Variable | Default | Description |
 |---|---|---|
-| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages count as staff without one. Anti-spam never acts on staff. A zero or repeated ID is an error. |
+| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages server-wide count as staff without one; those permissions granted only in some channels (overwrites) don't, so list such helper roles here. Anti-spam never acts on staff. A zero or repeated ID is an error. |
 
 ## Log channels
 
@@ -63,19 +63,19 @@ neither is not logged. See [logging.md](logging.md).
 
 | Variable | Default | Valid | Description |
 |---|---|---|---|
-| `HONEYPOT_CHANNEL_ID` | none (off) | ID | The channel nobody should post in. |
+| `HONEYPOT_CHANNEL_ID` | none (off) | ID | The channel nobody should post in; threads and forum posts under it count too. |
 | `HONEYPOT_ACTION` | `ban` | `ban`, `softban` (any case) | `softban` bans and immediately unbans, which only deletes the author's recent messages. |
-| `HONEYPOT_DELETE_MESSAGES` | `1h` | `0` to `168h` | Message history Discord deletes with the ban. With `softban` and `0`, the softban deletes nothing and amounts to a kick. |
+| `HONEYPOT_DELETE_MESSAGES` | `1h` | `0` to `168h`; above `0` with `softban` | Message history Discord deletes with the ban. `0` with `softban` is an error: that softban would delete nothing and amount to a kick. |
 
 ## Anti-spam: cross-channel duplicates
 
 | Variable | Default | Valid | Description |
 |---|---|---|---|
 | `DUPLICATE_CHANNELS` | `3` | ≥ 2 | Distinct channels the same content must reach to trigger. |
-| `DUPLICATE_WINDOW` | `30s` | not validated; keep it positive | How far back copies count. |
-| `DUPLICATE_MIN_TEXT_LENGTH` | `10` | not validated | Normalised texts shorter than this many characters are ignored. Attachments always count. |
-| `DUPLICATE_TIMEOUT` | `1h` | `1s` to `672h` | Length of the timeout (Discord's maximum is 28 days). |
-| `ANTISPAM_ALERT_ROLE_ID` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. |
+| `DUPLICATE_WINDOW` | `30s` | above `0` | How far back copies count. |
+| `DUPLICATE_MIN_TEXT_LENGTH` | `10` | ≥ 1 | Normalised texts shorter than this many characters are ignored. Attachments always count. |
+| `DUPLICATE_TIMEOUT` | `1h` | `1s` to `671h59m` | Length of the timeout: up to a minute under Discord's 28-day maximum, so a clock slightly ahead of Discord's isn't refused. |
+| `ANTISPAM_ALERT_ROLE_ID` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. The ping notifies only if the role is mentionable or the bot has Mention Everyone. |
 
 ## Tests only
 

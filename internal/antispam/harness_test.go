@@ -95,6 +95,25 @@ type harness struct {
 	client *bot.Client
 	db     dbtx
 	logs   *logRecorder
+	clock  *testClock
+}
+
+// testClock is the module's clock: clock() until a test moves it on.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
 }
 
 // dbtx is what the tests need from the database to inspect and break it.
@@ -116,20 +135,22 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: guildID, Permissions: discord.PermissionSendMessages})
 	logs := &logRecorder{}
 	log := slog.New(logs)
-	posts := logpost.New(r, clock, log)
+	tc := &testClock{t: clock()}
+	posts := logpost.New(r, tc.now, log)
 	settings := Settings{
 		Shadow:          cfg.Shadow,
 		HoneypotChannel: cfg.HoneypotChannel, HoneypotAction: cfg.HoneypotAction, HoneypotDeleteSpan: cfg.HoneypotDeleteSpan,
 		Dup: cfg.Dup, DupMinTextLen: cfg.DupMinTextLen, DupTimeout: cfg.DupTimeout, AlertRoleID: cfg.AlertRoleID,
 	}
 	shared := core.Shared{StaffRoles: cfg.StaffRoles, Logs: core.LogChannels{Mod: cfg.AlertChannel}}
-	m := New(core.Fixed(settings), core.Fixed(shared), pool, cases.NewService(), r, c.Caches, c, posts, clock, log)
+	m := New(core.Fixed(settings), core.Fixed(shared), pool, cases.NewService(), r, c.Caches, c, posts, tc.now, log)
 	return &harness{
 		svc:    newDispatcher(tb, cfg.GuildID, m, posts, log),
 		rest:   r,
 		client: c,
 		db:     pool,
 		logs:   logs,
+		clock:  tc,
 	}
 }
 
@@ -276,6 +297,8 @@ func embedString(e discord.Embed) string {
 
 func strPtr(s string) *string { return &s }
 
+func int64Ptr(n int64) *int64 { return &n }
+
 // logRecorder is a slog handler that keeps the level and message of every record.
 type logRecorder struct {
 	mu      sync.Mutex
@@ -293,6 +316,19 @@ func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
 
 func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *logRecorder) WithGroup(string) slog.Handler      { return l }
+
+// count counts the records at level.
+func (l *logRecorder) count(level slog.Level) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for i := range l.records {
+		if l.records[i].Level == level {
+			n++
+		}
+	}
+	return n
+}
 
 // errors counts the error-level records.
 func (l *logRecorder) errors() int {

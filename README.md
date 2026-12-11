@@ -33,7 +33,7 @@ already in the schema.
 3. **Installation** or **OAuth2 → URL Generator**: scopes `bot` and `applications.commands`, with these bot
    permissions:
    - View Channels, Send Messages, Embed Links, Attach Files, Read Message History: log posts and bulk-delete transcripts
-   - Manage Messages: delete duplicate-spam copies
+   - Manage Messages: delete duplicate-spam copies and repeated honeypot messages
    - Ban Members: honeypot ban and softban
    - Moderate Members: duplicate-spam timeouts
    - View Audit Log: moderator and reason for bans, kicks and timeouts
@@ -43,6 +43,8 @@ already in the schema.
    let it ban or time out anyone whose highest role is at or above its own.
 5. Make sure the bot can see the honeypot channel and the channels it should watch, and can post in the
    log channels.
+6. If you set `ANTISPAM_ALERT_ROLE_ID`, make that role mentionable (*Allow anyone to @mention this role*)
+   or give the bot Mention Everyone; otherwise duplicate-spam alerts arrive without the ping.
 
 ## Configuration
 

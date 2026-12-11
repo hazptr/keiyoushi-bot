@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	dupText   = "join my server at example.com now"
-	dupReason = "Anti-spam: same message in 3 channels within 1m0s"
+	dupText       = "join my server at example.com now"
+	dupReasonText = "Anti-spam: same message in 3 channels within 1m0s"
 )
 
 func TestDuplicates(t *testing.T) {
@@ -28,12 +28,15 @@ func TestDuplicates(t *testing.T) {
 		shadow     bool
 		noRole     bool
 		noAlert    bool
+		alertFails bool
 		fail       func(r *discordtest.Rest)
 		reject     string
 		wantCalls  []string
 		wantErrors string // the alert's Errors field
 		wantCase   bool
-		wantErrs   int // error-level log records
+		// timeoutFailed: the alert's title says so.
+		timeoutFailed bool
+		wantErrs      int // error-level log records (all of a message's failures are logged once)
 	}{
 		{
 			name:      "live",
@@ -55,11 +58,11 @@ func TestDuplicates(t *testing.T) {
 			wantCase:  true,
 		},
 		{
-			// The copies are still deleted; the title still says timed out (slice-1 behaviour).
+			// The copies are still deleted; the title says the timeout failed.
 			name:       "timeout fails",
 			fail:       func(r *discordtest.Rest) { r.Fail(discordtest.MethodUpdateMember, errRest) },
 			wantCalls:  []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
-			wantErrors: "timeout: " + errRest.Error(),
+			wantErrors: "timeout: " + errRest.Error(), timeoutFailed: true, wantErrs: 1,
 		},
 		{
 			name: "one delete fails",
@@ -68,7 +71,7 @@ func TestDuplicates(t *testing.T) {
 			},
 			wantCalls:  []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
 			wantErrors: fmt.Sprintf("delete %d: %v", ids[1], errRest),
-			wantCase:   true,
+			wantCase:   true, wantErrs: 1,
 		},
 		{
 			name: "everything fails",
@@ -79,9 +82,10 @@ func TestDuplicates(t *testing.T) {
 			wantCalls: []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
 			wantErrors: fmt.Sprintf("timeout: %v\ndelete %d: %v\ndelete %d: %v\ndelete %d: %v",
 				errRest, ids[0], errRest, ids[1], errRest, ids[2], errRest),
+			timeoutFailed: true, wantErrs: 1,
 		},
 		{
-			name:      "alert post fails",
+			name: "alert post fails", alertFails: true,
 			fail:      func(r *discordtest.Rest) { r.Fail(discordtest.MethodCreateMessage, errRest) },
 			wantCalls: []string{"UpdateMember", "DeleteMessage", "DeleteMessage", "DeleteMessage", "CreateMessage"},
 			wantCase:  true, wantErrs: 1,
@@ -126,7 +130,8 @@ func TestDuplicates(t *testing.T) {
 			}
 			until := checkDuplicateActions(t, h, ids)
 
-			checkTimeoutCase(t, h, tt.wantCase, until)
+			// The case points at its alert once that is posted.
+			checkTimeoutCase(t, h, tt.wantCase, until, !tt.noAlert && !tt.alertFails)
 			if hits := h.hits(t); len(hits) != 0 {
 				t.Errorf("hits = %+v, want none", hits)
 			}
@@ -139,13 +144,16 @@ func TestDuplicates(t *testing.T) {
 			if tt.shadow {
 				title, color = "[shadow] Anti-spam: would time out and delete copies", colorGrey
 			}
+			if tt.timeoutFailed {
+				title = "Anti-spam: cross-channel duplicates, timeout FAILED"
+			}
 			if tt.shadow || tt.noRole {
 				content, mentions = "", &discord.AllowedMentions{}
 			}
 			want := discord.NewEmbed().
 				WithTitle(title).
 				WithColor(color).
-				WithDescription(fmt.Sprintf("<@%d> spam_bot (`%d`)\n```\n%s\n```", userID, userID, dupText)).
+				WithDescription(fmt.Sprintf("<@%d> spam\\_bot (`%d`)\n```\n%s\n```", userID, userID, dupText)).
 				AddField("Channels", fmt.Sprintf("<#%d> <#%d> <#%d> ", chanA, chanB, chanC), false).
 				AddField("Copies", "3", true).
 				AddField("Timeout", "10m0s", true)
@@ -158,7 +166,7 @@ func TestDuplicates(t *testing.T) {
 }
 
 // checkTimeoutCase checks the timeout case, if one is wanted, against the timeout's end.
-func checkTimeoutCase(tb testing.TB, h *harness, wantCase bool, until *time.Time) {
+func checkTimeoutCase(tb testing.TB, h *harness, wantCase bool, until *time.Time, logged bool) {
 	tb.Helper()
 	cases := h.cases(tb)
 	if !wantCase {
@@ -177,7 +185,10 @@ func checkTimeoutCase(tb testing.TB, h *harness, wantCase bool, until *time.Time
 	got.ExpiresAt = nil
 	want := caseRow{
 		ID: got.ID, Number: 1, Action: "timeout", TargetID: int64(userID), ModeratorID: int64(discordtest.SelfID),
-		Reason: strPtr(dupReason), Source: "antispam", Active: true, Extra: "{}",
+		Reason: strPtr(dupReasonText), Source: "antispam", Active: true, Extra: "{}",
+	}
+	if logged {
+		want.LogChannel, want.LogMessage = int64Ptr(int64(alertCh)), int64Ptr(1)
 	}
 	if !reflect.DeepEqual(got, want) {
 		tb.Errorf("case:\n got %+v\nwant %+v", got, want)
@@ -198,7 +209,7 @@ func checkDuplicateActions(tb testing.TB, h *harness, ids []snowflake.ID) *time.
 		}
 		switch c.Method {
 		case discordtest.MethodUpdateMember:
-			if c.GuildID != guildID || c.UserID != userID || c.Reason != dupReason {
+			if c.GuildID != guildID || c.UserID != userID || c.Reason != dupReasonText {
 				tb.Errorf("timeout = %+v", c)
 			}
 			want := discord.MemberUpdate{CommunicationDisabledUntil: c.Member.CommunicationDisabledUntil}
@@ -210,7 +221,7 @@ func checkDuplicateActions(tb testing.TB, h *harness, ids []snowflake.ID) *time.
 				tb.Errorf("timeout until %v, want 10 minutes from the trigger", until)
 			}
 		case discordtest.MethodDeleteMessage:
-			if c.Reason != dupReason {
+			if c.Reason != dupReasonText {
 				tb.Errorf("delete reason = %q", c.Reason)
 			}
 			deleted = append(deleted, c.MessageID)
@@ -320,18 +331,79 @@ func TestDuplicateRepeatsAndReset(t *testing.T) {
 		t.Fatalf("alert = %+v", created)
 	}
 
-	// The history is cleared on a trigger: later copies start a new run.
+	// Copies that arrive after the trigger, while the user is recent, are deleted on their own:
+	// no new timeout, case or alert.
 	before := len(h.rest.Calls())
 	h.send(message(5, chanA, dupText))
-	h.send(message(6, chanB, dupText))
-	if got := h.rest.Methods()[before:]; len(got) != 0 {
-		t.Errorf("calls after the trigger = %v, want none", got)
+	h.send(message(6, chanB, "something else entirely, long enough"))
+	if got := h.rest.Calls()[before:]; len(got) != 1 || got[0].Method != discordtest.MethodDeleteMessage ||
+		got[0].ChannelID != chanA || got[0].MessageID != messageID(5) || got[0].Reason != dupReasonText {
+		t.Errorf("calls after the trigger = %+v, want only the delete of the late copy", got)
 	}
-	h.send(message(7, chanC, dupText))
+	if cases := h.cases(t); len(cases) != 1 {
+		t.Errorf("cases = %+v, want one", cases)
+	}
+
+	// Once the user is no longer recent, copies start a new run.
+	h.clock.advance(recentFor + time.Second)
+	before = len(h.rest.Calls())
+	h.send(message(7, chanA, dupText))
+	h.send(message(8, chanB, dupText))
+	if got := h.rest.Methods()[before:]; len(got) != 0 {
+		t.Errorf("calls in the new run's first two channels = %v, want none", got)
+	}
+	h.send(message(9, chanC, dupText))
 	if got := h.rest.Methods()[before:]; !slices.Contains(got, discordtest.MethodUpdateMember) {
 		t.Errorf("a new run of three channels didn't trigger: %v", got)
 	}
 	if cases := h.cases(t); len(cases) != 2 || cases[1].Number != 2 {
 		t.Errorf("cases = %+v, want two", cases)
+	}
+}
+
+// TestLateCopies: a late copy is deleted in live mode, with a failure logged at error level,
+// and only logged in shadow mode.
+func TestLateCopies(t *testing.T) {
+	t.Parallel()
+	errRest := errors.New("500 Internal Server Error")
+	tests := []struct {
+		name       string
+		shadow     bool
+		failLate   bool
+		wantDelete bool
+		wantErrs   int
+	}{
+		{name: "live", wantDelete: true},
+		{name: "live, delete fails", failLate: true, wantDelete: true, wantErrs: 1},
+		{name: "shadow", shadow: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := baseConfig()
+			cfg.Shadow = tt.shadow
+			h := newHarness(t, cfg)
+			if tt.failLate {
+				h.rest.FailWhere(discordtest.MethodDeleteMessage, errRest,
+					func(c discordtest.Call) bool { return c.MessageID == messageID(4) })
+			}
+			h.send(message(1, chanA, dupText))
+			h.send(message(2, chanB, dupText))
+			h.send(message(3, chanC, dupText))
+			before := len(h.rest.Calls())
+
+			h.send(message(4, chanA, dupText))
+
+			got := h.rest.Methods()[before:]
+			if want := tt.wantDelete; want != slices.Equal(got, []string{discordtest.MethodDeleteMessage}) || (!want && len(got) != 0) {
+				t.Errorf("calls for the late copy = %v, want delete %v", got, want)
+			}
+			if n := h.logs.errors(); n != tt.wantErrs {
+				t.Errorf("error logs = %d, want %d", n, tt.wantErrs)
+			}
+			if n := len(h.rest.Created()); n != 1 {
+				t.Errorf("alerts = %d, want only the run's", n)
+			}
+		})
 	}
 }

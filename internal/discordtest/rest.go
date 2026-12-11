@@ -5,6 +5,7 @@ package discordtest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ const (
 	MethodAddBan        = "AddBan"
 	MethodDeleteBan     = "DeleteBan"
 	MethodUpdateMember  = "UpdateMember"
+	MethodGetMember     = "GetMember"
 	// MethodUpdateInteractionResponse edits an interaction's original response.
 	MethodUpdateInteractionResponse = "UpdateInteractionResponse"
 	// MethodCreateFollowupMessage sends an interaction follow-up.
@@ -64,12 +66,26 @@ type File struct {
 type Rest struct {
 	rest.Rest
 
-	mu     sync.Mutex
-	calls  []Call
-	edits  []discord.MessageUpdate
-	fails  []failure
-	blocks map[string]chan struct{}
-	nextID snowflake.ID
+	mu      sync.Mutex
+	calls   []Call
+	edits   []discord.MessageUpdate
+	fails   []failure
+	blocks  map[string]chan struct{}
+	nextID  snowflake.ID
+	members map[snowflake.ID]discord.Member
+}
+
+// ErrUnknownMember is what GetMember returns for a user SetMember didn't set.
+var ErrUnknownMember = errors.New("404 Not Found: Unknown Member")
+
+// SetMember makes GetMember return m for its user.
+func (r *Rest) SetMember(m discord.Member) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.members == nil {
+		r.members = make(map[snowflake.ID]discord.Member)
+	}
+	r.members[m.User.ID] = m
 }
 
 type failure struct {
@@ -214,6 +230,21 @@ func (r *Rest) UpdateMember(guildID, userID snowflake.ID, mu discord.MemberUpdat
 		return nil, err
 	}
 	return &discord.Member{User: discord.User{ID: userID}, GuildID: guildID}, nil
+}
+
+// GetMember records the fetch and returns the member SetMember set, or ErrUnknownMember.
+func (r *Rest) GetMember(guildID, userID snowflake.ID, opts ...rest.RequestOpt) (*discord.Member, error) {
+	if err := r.record(Call{Method: MethodGetMember, GuildID: guildID, UserID: userID}, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.members[userID]
+	if !ok {
+		return nil, ErrUnknownMember
+	}
+	m.GuildID = guildID
+	return &m, nil
 }
 
 // UpdateInteractionResponse records the edit of the original response.

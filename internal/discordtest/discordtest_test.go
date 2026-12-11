@@ -118,3 +118,20 @@ func TestSlashThroughRouter(t *testing.T) {
 		t.Errorf("response data = %#v, want content pong", all[0].Data)
 	}
 }
+
+func TestRestGetMember(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	r.SetMember(discord.Member{User: discord.User{ID: 7}, RoleIDs: []snowflake.ID{8}})
+
+	m, err := r.GetMember(1, 7)
+	if err != nil || m.User.ID != 7 || m.GuildID != 1 || !slices.Equal(m.RoleIDs, []snowflake.ID{8}) {
+		t.Errorf("GetMember(1, 7) = %+v, %v", m, err)
+	}
+	if _, err := r.GetMember(1, 9); !errors.Is(err, discordtest.ErrUnknownMember) {
+		t.Errorf("GetMember of an unknown user: %v, want ErrUnknownMember", err)
+	}
+	if c := r.Calls(); len(c) != 2 || c[1].Method != discordtest.MethodGetMember || c[1].GuildID != 1 || c[1].UserID != 9 {
+		t.Errorf("calls = %+v", c)
+	}
+}
