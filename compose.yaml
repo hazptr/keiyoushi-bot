@@ -2,7 +2,9 @@ name: kei-kun
 
 services:
   postgres:
-    image: postgres:17
+    # An exact version: a new major one can't read the old data directory (dump and restore,
+    # see the README's Backups).
+    image: postgres:17.12-trixie
     restart: unless-stopped
     environment:
       POSTGRES_USER: keikun
@@ -23,12 +25,28 @@ services:
     restart: unless-stopped
     # Shutdown drains the modules for up to 10 s, then the log posts; 15 s more covers the rest.
     stop_grace_period: 25s
+    # Nothing in the image is written to but the health report, which goes to /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
     env_file: .env
     environment:
-      DATABASE_URL: postgres://keikun:${POSTGRES_PASSWORD}@postgres:5432/keikun?sslmode=disable
+      # The password goes in PGPASSWORD (read by pgx), not the URL, so it needs no escaping.
+      DATABASE_URL: postgres://keikun@postgres:5432/keikun?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     depends_on:
       postgres:
         condition: service_healthy
+    # Healthy while the gateway is connected and no module is down (`kei-kun healthcheck`,
+    # docs/architecture.md#health-check). start_period covers the wait for Postgres;
+    # start_interval needs Docker Engine 25+.
+    healthcheck:
+      test: ["CMD", "/kei-kun", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 2m
+      start_interval: 5s
 
 volumes:
   pgdata:

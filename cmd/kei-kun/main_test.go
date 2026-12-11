@@ -4,8 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +25,51 @@ import (
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
+
+// readyGateway is a connected gateway for status and healthcheck.
+type readyGateway struct{}
+
+func (readyGateway) Latency() time.Duration { return 40 * time.Millisecond }
+func (readyGateway) Status() gateway.Status { return gateway.StatusReady }
+
+// TestCommand runs the healthcheck subcommand against reports a bot would leave.
+func TestCommand(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		args   []string
+		report string // "" = no report file
+		code   int
+		out    string
+	}{
+		{"healthy", []string{"healthcheck"}, `{"at":"2026-12-11T11:59:50Z","gateway":"Ready"}`, 0, "healthy\n"},
+		{"no report", []string{"healthcheck"}, "", 1, "unhealthy: no health report yet (starting, or stopped)\n"},
+		{"stale", []string{"healthcheck"}, `{"at":"2026-12-11T11:58:00Z","gateway":"Ready"}`, 1, "unhealthy: health report is 2m0s old (hung?)\n"},
+		{"gateway down", []string{"healthcheck"}, `{"at":"2026-12-11T11:59:50Z","gateway":"Disconnected"}`, 1, "unhealthy: gateway Disconnected\n"},
+		{"relative health file", []string{"healthcheck"}, "", 1, "unhealthy: HEALTH_FILE \"rel\": want an absolute path\n"},
+		{"unknown", []string{"serve"}, "", 2, "unknown command \"serve\"; the only one is healthcheck\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "health.json")
+			if tt.report != "" {
+				if err := os.WriteFile(path, []byte(tt.report), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out strings.Builder
+			if tt.name == "relative health file" {
+				path = "rel"
+			}
+			code := command(tt.args, env(map[string]string{"HEALTH_FILE": path}), &out, now)
+			if code != tt.code || out.String() != tt.out {
+				t.Errorf("command = %d, %q; want %d, %q", code, out.String(), tt.code, tt.out)
+			}
+		})
+	}
+}
 
 // errorCounter is a slog handler counting error-level records.
 type errorCounter struct {
@@ -72,7 +120,8 @@ func TestBuildHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &errorCounter{}
-	h, posts, err := buildHost(cfg, testdb.Pool(t), discordtest.Client(&discordtest.Rest{}), slog.New(logs))
+	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
+	h, posts, err := buildHost(cfg, testdb.Pool(t), discordtest.Client(&discordtest.Rest{}), readyGateway{}, slog.New(logs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,10 +139,13 @@ func TestBuildHost(t *testing.T) {
 			t.Errorf("%s: %+v", row.Module, row.Health)
 		}
 	}
-	if want := []string{"logpost", "modlog", "antispam", "status", "chain", "router"}; !slices.Equal(names, want) {
+	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
 		t.Errorf("health rows = %v, want %v", names, want)
 	}
 	stopHost(t, h, posts)
+	if _, err := os.Stat(cfg.HealthFile); !os.IsNotExist(err) {
+		t.Errorf("health report left after shutdown (stat: %v)", err)
+	}
 	if errs := logs.errors(); len(errs) != 0 {
 		t.Errorf("error records: %q", errs)
 	}
@@ -123,7 +175,8 @@ func TestModulesThroughHost(t *testing.T) {
 	r := &discordtest.Rest{}
 	c := discordtest.Client(r)
 	logs := &errorCounter{}
-	h, posts, err := buildHost(cfg, testdb.Pool(t), c, slog.New(logs))
+	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
+	h, posts, err := buildHost(cfg, testdb.Pool(t), c, readyGateway{}, slog.New(logs))
 	if err != nil {
 		t.Fatal(err)
 	}

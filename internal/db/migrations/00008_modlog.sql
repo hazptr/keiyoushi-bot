@@ -17,7 +17,6 @@ CREATE TABLE message_cache (
     edited_at   TIMESTAMPTZ
 );
 CREATE INDEX message_cache_created_idx ON message_cache (created_at);
-CREATE INDEX message_cache_channel_idx ON message_cache (channel_id, message_id);
 
 -- +goose Down
 DROP TABLE message_cache;

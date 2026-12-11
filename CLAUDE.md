@@ -38,7 +38,7 @@ for anything touching the DB (`internal/testdb`), `docs/<feature>.md` and `docs/
 make fmt       # gofumpt + gci
 make lint      # format check, go vet, golangci-lint (pinned)
 make test      # unit tests, -race (DB tests skip)
-make test-db   # all tests against a throwaway postgres:17 container
+make test-db   # all tests against a throwaway Postgres container (compose's version)
 make docker    # production image
 make hooks     # once per clone: pre-commit format + lint
 ```

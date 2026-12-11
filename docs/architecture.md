@@ -10,15 +10,17 @@ On start, `cmd/kei-kun/main.go`:
 
 1. reads and validates the environment ([configuration.md](configuration.md)): the bootstrap values, then
    the shared settings and each module's, each validated by its owner; any error exits with status 1;
-2. sets up the slog logger (JSON or text on stdout) as the process default;
+2. sets up the slog logger (JSON or text on stdout) as the process default, and removes a
+   [health report](#health-check) left by the previous run;
 3. connects to Postgres, retrying once a second for up to a minute, and applies the embedded goose
-   migrations (`internal/db/migrations`), logging each one applied;
+   migrations (`internal/db/migrations`) under the schema's migration lock, logging each one applied;
 4. builds the disgo client: intents Guilds, Guild Members, Guild Messages, Message Content, Guild
    Moderation; caches for guilds, channels, roles and members (members of `GUILD_ID` are chunked on
    connect); disgo's message cache is off, `modlog` keeps its own in Postgres; events run synchronously,
    with the `gwext` bulk-delete handler and no listeners yet;
-5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`), handing each
-   its settings source and the client's REST API, caches and identity it uses;
+5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`,
+   `healthcheck`), handing each its settings source and the client's REST API, caches, gateway and
+   identity it uses;
 6. creates the [host](#the-module-host), registers the modules (`logpost` is one too), declares the
    message chain (`antispam`) and adds the host as the client's only listener;
 7. starts the host (shards and jobs; this fails for a misdeclared chain), registers the host's slash
@@ -27,7 +29,8 @@ On start, `cmd/kei-kun/main.go`:
    (5 s), shuts the host down (10 s to drain the modules), closes `logpost` (5 s to send what the modules
    left), closes the REST client and the pool. Compose allows 25 s (`stop_grace_period`).
 
-`main` holds no commands or handlers and starts no goroutines of its own.
+`main` holds no commands or handlers and starts no goroutines of its own. `kei-kun healthcheck`
+runs none of this: it reads the health report and exits ([Health check](#health-check)).
 
 ## Packages
 
@@ -37,6 +40,7 @@ On start, `cmd/kei-kun/main.go`:
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `queries.go` owns `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.go` owns `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
+| `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. | `db` |
@@ -60,7 +64,7 @@ table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) an
 
 Packages under `internal/` are in one of two layers:
 
-- **Feature packages** (`antispam`, `modlog`, `status`; later `mod`, `tags`, …) each own one feature: its
+- **Feature packages** (`antispam`, `modlog`, `status`, `healthcheck`; later `mod`, `tags`, …) each own one feature: its
   listeners, commands, jobs and decision logic.
 - **Shared packages** (`core`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
@@ -126,17 +130,45 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
   ends, since the shards drain after it.
 
 Registered today, in this order (the order of `/status`): `logpost` (job `send`, health), `modlog`
-(listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout) and `status`
-(`/status`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
+(listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout), `status`
+(`/status`) and `healthcheck` (job `report`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
 it caches messages anti-spam drops; anti-spam deleting a copy and `modlog` logging that delete are
 ordered only by Discord.
 
+## Health check
+
+`kei-kun healthcheck` is the container's probe (compose `healthcheck`; the distroless image has no shell
+or HTTP client, and the bot opens no port). The `healthcheck` module's job writes a small JSON report
+every 15 s to `HEALTH_FILE` (written to a temporary file and renamed, so it is never read half-written):
+the time, the gateway's state and the health rows in state Down. The subcommand reads it and exits 0
+(healthy) or 1, printing why:
+
+- no report: still starting (waiting for Postgres, migrating), or stopped; `main` removes the previous
+  run's report at start and the job removes its own when it stops;
+- a report older than a minute (the process is hung, or the report can't be written) or dated in the
+  future (a clock step, or a stray file);
+- the gateway not `Ready` (connecting, resuming, disconnected);
+- a module down (for example `modlog` when the message cache can't be read). Degraded rows count as
+  healthy.
+
+The report never stops the bot: a failure to remove or write it is logged as a warning and the bot
+runs on, its report going stale. Compose runs the container read-only with a tmpfs on `/tmp`, where
+the report lives.
+
+Docker only marks the container unhealthy; it doesn't restart it for that. Don't add an auto-restarter
+(autoheal and the like): a Discord outage reads as unhealthy, a restart doesn't cure it, and each
+restart re-registers the slash commands.
+
 ## Database
 
-Postgres 17, accessed with pgx v5. The schema lives in `internal/db/migrations/*.sql`, one sequence
-embedded in the binary and applied with goose at start. A migration is never edited once it has been
-deployed; a change is then a new numbered file. Until the first deployment the existing files are still
-edited in place. Snowflakes are stored as `BIGINT` (`db.ID64`, `db.FromDB`).
+Postgres 17 (compose and the tests pin one exact version), accessed with pgx v5. The schema lives in
+`internal/db/migrations/*.sql`, one sequence embedded in the binary and applied with goose at start.
+Migrators of one schema take turns: `db.Migrate` holds a session-level advisory lock keyed by the
+schema while it runs, so two processes starting together apply each migration once. A migrator that
+finds the lock taken logs `waiting for another migrator` and gives up after `db.LockTimeout` (5 min). A migration is
+never edited once it has been deployed; a change is then a new numbered file. Until the first
+deployment the existing files are still edited in place. Snowflakes are stored as `BIGINT` (`db.ID64`,
+`db.FromDB`).
 
 Every migration starts with `-- owner: <package>` and creates only that package's tables; queries live
 in the owning package, and a test in `db` (`TestTableOwners`) fails if a package's SQL names a table it
@@ -148,12 +180,70 @@ created up front:
 | `00001_settings.sql` | `settings` (later) | `guild_config` | runtime settings overriding the environment |
 | `00002_cases.sql` | `cases` | `cases`, `case_counters` | moderation cases numbered per guild (anti-spam now, mod commands in slice 2) |
 | `00003_scheduler.sql` | `scheduler` (slice 3) | `scheduled_actions` | persistent scheduler (tempban expiry, …) |
-| `00004_tags.sql` | `tags` (slices 5–6) | `tags`, `tag_aliases` | tags |
+| `00004_tags.sql` | `tags` (slices 5–6) | `tags`, `tag_names` | tags and every name they answer to |
 | `00005_autoresp.sql` | `autoresp` (slice 7) | `autoresponses` | auto responses |
 | `00006_sticky.sql` | `sticky` (slice 8) | `stickies` | sticky messages |
 | `00007_levels.sql` | `levels` (slices 10–11) | `xp`, `level_roles` | levels |
 | `00008_modlog.sql` | `modlog` | `message_cache` | content for delete/edit logs, purged after the TTL |
 | `00009_antispam.sql` | `antispam` | `honeypot_hits` | every honeypot message acted on (one per burst), live or shadow |
+
+The tables of packages still to come carry rules those packages build on (the migrations' tests in
+`internal/db` pin them):
+
+- **Scheduled actions** (`scheduled_actions`): `unban` (a tempban's end) and `unlock` (a timed channel
+  lock); timeouts aren't scheduled, Discord ends them. A row is `pending` until it ends as `done`,
+  `failed` or `cancelled`, with `finished_at` set. A target has at most one pending row per action
+  (a partial unique index), so a stale unban never lifts a later ban:
+  - A tempban schedules its end in the transaction that opens its case, with one upsert that replaces
+    a pending unban, so two tempbans racing each other leave the later one's (`TestScheduledActionsUpsert`):
+
+    ```sql
+    INSERT INTO scheduled_actions (guild_id, action, target_id, run_at, case_id, payload)
+    VALUES ($1, 'unban', $2, $3, $4, $5)
+    ON CONFLICT (guild_id, target_id, action) WHERE state = 'pending'
+    DO UPDATE SET run_at = EXCLUDED.run_at, case_id = EXCLUDED.case_id, payload = EXCLUDED.payload,
+        attempts = 0, last_error = NULL
+    ```
+
+  - A permanent ban or an unban (command or audit entry) cancels the pending unban (`state =
+    'cancelled'`, `finished_at`), and a permanent ban commits that cancel before it calls Discord, so
+    the runner can't lift the ban after it lands.
+  - The runner claims due rows with `FOR UPDATE SKIP LOCKED` and finishes them in the same
+    transaction, holding the row lock across its Discord call. Runners never take the same row, and a
+    cancel either lands before the claim or waits for the run and then finds the row finished. Since
+    that wait can last a Discord call, the commands that cancel defer their interaction first.
+- **Tag names** (`tag_names`, key `(guild_id, name)`): a tag's primary name and its aliases share one
+  case-insensitive name space per guild (one unique index on `lower(name)`), so an alias can't take
+  another tag's name or the reverse; a name can only point at a tag of its own guild (a composite
+  foreign key). The `tags` package keeps the rest:
+  - it trims and NFC-normalises every name before storing or comparing it, and compares through
+    SQL's `lower()` only (`lower(name) = lower($1)`), never Go's case folding. The schema refuses
+    what must never be stored: 1 to 64 characters, no leading or trailing spaces, no control
+    characters;
+  - a tag gets its primary name in the transaction that creates it, and has exactly one;
+  - removing an alias deletes with `AND NOT is_primary`, so it can never take the primary name; a
+    tag and all its names go only by deleting the tag, through the `tags` package (the foreign key
+    cascades);
+  - promoting an alias to primary is two statements in one transaction, demote the old primary then
+    promote the alias (the one-primary index is checked per row, so a single swapping `UPDATE` can
+    fail); `TestTagNameRules` runs both;
+  - `lower()` follows the database's locale (the image's `en_US.utf8`, so `É` and `é` collide).
+- **Derived values aren't stored**: a member's level comes from their XP, and a sticky message's count
+  of messages since its last repost is kept in memory (a restart starts it again).
+
+### Cases and the audit log
+
+Discord writes an audit log entry for every ban, kick and timeout, including the bot's own. The rule
+that keeps one case per action:
+
+- The module that takes an action opens its case (anti-spam now, the mod commands in slice 2), with
+  `source` `antispam` or `bot` and no `audit_entry_id`.
+- Cases from the audit log (slice 2, `source = 'audit'`) are opened only for entries whose actor
+  isn't the bot (`ID()`), and always carry the entry's ID; the unique index on `audit_entry_id` makes
+  a replayed entry a no-op. A check constraint holds `source = 'audit'` exactly when
+  `audit_entry_id` is set.
+- The mod log skips the bot's own entries as well, since the acting module posts its own alert or case
+  ([logging.md](logging.md#mod-actions)). Until that lands in `modlog`, they are still posted.
 
 ## Shadow mode
 

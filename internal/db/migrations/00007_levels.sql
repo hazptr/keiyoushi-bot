@@ -2,12 +2,11 @@
 
 -- +goose Up
 
--- Levels.
+-- Levels. A member's level is derived from xp by the levels package, never stored.
 CREATE TABLE xp (
     guild_id      BIGINT      NOT NULL,
     user_id       BIGINT      NOT NULL,
     xp            BIGINT      NOT NULL DEFAULT 0,
-    level         INTEGER     NOT NULL DEFAULT 0,
     messages      BIGINT      NOT NULL DEFAULT 0,
     last_award_at TIMESTAMPTZ,
     PRIMARY KEY (guild_id, user_id)

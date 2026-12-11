@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ type Config struct {
 	DatabaseURL string
 	LogLevel    slog.Level
 	LogFormat   string
+	// HealthFile is where the bot writes the report `kei-kun healthcheck` reads.
+	HealthFile string
 
 	Shared   core.Shared
 	Antispam antispam.Settings
@@ -123,6 +126,7 @@ func LoadConfig(get func(string) string) (Config, error) {
 		GuildID:     r.id("GUILD_ID"),
 		DatabaseURL: r.required("DATABASE_URL"),
 		LogFormat:   r.str("LOG_FORMAT", "json"),
+		HealthFile:  r.healthFile(),
 
 		Shared: core.Shared{StaffRoles: r.ids("STAFF_ROLE_IDS")},
 		Antispam: antispam.Settings{
@@ -143,8 +147,12 @@ func LoadConfig(get func(string) string) (Config, error) {
 			CacheTTL:        r.duration("MESSAGE_CACHE_TTL", 7*24*time.Hour),
 		},
 	}
-	if c.GuildID == 0 && r.str("GUILD_ID", "") == "" {
+	switch raw := r.str("GUILD_ID", ""); {
+	case raw == "":
 		r.errs = append(r.errs, errors.New("GUILD_ID is required"))
+	case strings.Trim(raw, "0") == "":
+		// 0 parses, but names no guild: every event would be dropped as another guild's.
+		r.errs = append(r.errs, errors.New("GUILD_ID: 0 is not a guild"))
 	}
 	fallback := r.id("LOG_CHANNEL_ID")
 	pick := func(key string) snowflake.ID {
@@ -186,6 +194,16 @@ func (r *envReader) validate(groups ...core.Settings) {
 			r.errs = append(r.errs, err)
 		}
 	}
+}
+
+// healthFile is HEALTH_FILE, by default in the temporary directory; an absolute path, so the
+// bot and the healthcheck subcommand (which reads only this) agree whatever their directory.
+func (r *envReader) healthFile() string {
+	v := r.str("HEALTH_FILE", filepath.Join(os.TempDir(), "kei-kun-health.json"))
+	if !filepath.IsAbs(v) {
+		r.errs = append(r.errs, fmt.Errorf("HEALTH_FILE %q: want an absolute path", v))
+	}
+	return v
 }
 
 func loadConfigFromEnv() (Config, error) { return LoadConfig(os.Getenv) }

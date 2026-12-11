@@ -91,7 +91,10 @@ whether done through Discord, another bot or this one:
 | Member update clearing the timeout or setting it in the past | `Timeout removed` (green) |
 
 Each shows the member (username if still in the member cache), the moderator and the reason
-(`(no reason)` if none). Other audit entries are ignored. These posts don't create cases yet (slice 2).
+(`(no reason)` if none). Other audit entries are ignored. These posts don't create cases yet (slice 2),
+and entries for actions the bot took itself are posted like the rest for now; both follow the rule in
+[architecture.md](architecture.md#cases-and-the-audit-log): no case and no post for the bot's own
+entries.
 
 ## Shadow mode
 

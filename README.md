@@ -49,7 +49,7 @@ already in the schema.
 ## Configuration
 
 Copy `.env.example` to `.env` and fill it in. You need at least `DISCORD_TOKEN`, `GUILD_ID` and
-`POSTGRES_PASSWORD` (letters and digits only), plus the log channels, `STAFF_ROLE_IDS` and
+`POSTGRES_PASSWORD`, plus the log channels, `STAFF_ROLE_IDS` and
 `HONEYPOT_CHANNEL_ID` for the features to do anything. To get IDs, turn on Developer Mode in Discord and
 right-click → Copy ID. Every variable, its default and its limits: [docs/configuration.md](docs/configuration.md).
 
@@ -65,18 +65,57 @@ registers the slash commands as guild commands for `GUILD_ID` and connects to th
 compose down` stops it cleanly: it disconnects, lets the modules finish what they are doing (up to 10 s),
 sends the queued log posts and exits, within compose's 25-second grace period.
 
+`docker compose ps` shows the bot's health (compose's `start_interval` needs Docker Engine 25 or newer): `starting` while it waits for Postgres and connects,
+`healthy` once the gateway is ready, `unhealthy` if it loses the gateway, a module is down or the
+process hangs. `docker inspect --format '{{json .State.Health}}' <container>` shows the probe's last
+answers ([docs/architecture.md](docs/architecture.md#health-check)). Don't hang an auto-restarter
+(such as autoheal) on it: a Discord outage makes the bot unhealthy, a restart doesn't fix it, and every
+restart re-registers the slash commands.
+
 Going live: set `SHADOW_MODE=false` in `.env`, then run `docker compose up -d`.
 
 ## Backups
 
-The data lives in the `pgdata` volume. For a nightly dump, add this to the host's crontab (run from the
-repo directory):
+The data lives in the `pgdata` volume. Back it up with `pg_dump`, not by copying the volume: a copy of
+a running database's files isn't consistent. A nightly dump kept for 14 days, from the host's crontab
+(make a `backups/` directory next to `compose.yaml`; the dump goes to `keikun.tmp` first, so a failed
+one never becomes a dated file, and the next night overwrites it):
 
 ```sh
-0 4 * * * cd /path/to/kei-kun && docker compose exec -T postgres pg_dump -U keikun -Fc keikun > backups/keikun-$(date +\%F).dump
+0 4 * * * cd /path/to/kei-kun && docker compose exec -T postgres pg_dump -U keikun -Fc keikun > backups/keikun.tmp && mv backups/keikun.tmp backups/keikun-$(date +\%F).dump && find backups -name 'keikun-*.dump' -mtime +14 -delete
 ```
 
-To restore: `docker compose exec -T postgres pg_restore -U keikun -d keikun --clean < backups/keikun-YYYY-MM-DD.dump`.
+Copy `backups/` somewhere off the machine too.
+
+To restore a dump, replace the whole database: `--create` with `--clean` drops `keikun` and recreates
+it from the dump (connecting to the `postgres` database meanwhile), so no table the dump doesn't know
+survives. The dump includes goose's version table, so the bot migrates an older dump forward on start.
+
+```sh
+docker compose stop kei-kun
+docker compose exec -T postgres pg_restore -U keikun -d postgres --clean --if-exists --create --exit-on-error < backups/keikun-YYYY-MM-DD.dump
+docker compose start kei-kun
+```
+
+Don't restore into the existing database with `--clean` alone: tables newer than the dump are in its
+way. The restore fails on them, or (without `--single-transaction`) leaves them behind with goose's
+version table set back to the dump's, and the next start fails re-creating them.
+
+Try a restore before relying on the dumps, into a scratch database next to the live one:
+
+```sh
+docker compose exec -T postgres createdb -U keikun restore_check
+docker compose exec -T postgres pg_restore -U keikun -d restore_check --exit-on-error < backups/keikun-YYYY-MM-DD.dump
+docker compose exec -T postgres psql -U keikun -d restore_check -c 'SELECT count(*) FROM cases'
+docker compose exec -T postgres dropdb -U keikun restore_check
+```
+
+The Postgres image is pinned to an exact version in three places that move together: `compose.yaml`,
+`.github/workflows/ci.yml` and `scripts/test-db.sh`. A newer minor version (17.x) is just a new tag. A
+new Debian suite in the tag (`-trixie`) can bring a new glibc with changed collation rules: run
+`REINDEX DATABASE keikun` after switching (text indexes such as the tag names' depend on them). A new
+major version can't read the old data directory: dump, stop the stack, remove the `pgdata` volume,
+start the new version and restore the dump into it as above.
 
 ## Documentation
 

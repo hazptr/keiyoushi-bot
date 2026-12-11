@@ -26,11 +26,15 @@ CREATE TABLE cases (
     log_message_id BIGINT,
     -- false once the action was undone (unban, untimeout) or expired
     active         BOOLEAN     NOT NULL DEFAULT true,
+    -- The audit log entry an 'audit' case was opened from; only those cases carry one. An action
+    -- the bot takes itself is opened by the module that took it, and its audit entry is skipped.
     audit_entry_id BIGINT,
     extra          JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    UNIQUE (guild_id, number)
+    UNIQUE (guild_id, number),
+    CHECK ((source = 'audit') = (audit_entry_id IS NOT NULL))
 );
 CREATE INDEX cases_target_idx ON cases (guild_id, target_id, created_at DESC);
+-- A replayed audit entry opens no second case.
 CREATE UNIQUE INDEX cases_audit_entry_idx ON cases (audit_entry_id) WHERE audit_entry_id IS NOT NULL;
 
 -- +goose Down

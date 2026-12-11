@@ -179,6 +179,8 @@ linters:
               desc: features don't import each other; move shared code to a shared package
             - pkg: github.com/hazptr/kei-kun/internal/status$
               desc: features don't import each other; move shared code to a shared package
+            - pkg: github.com/hazptr/kei-kun/internal/healthcheck$
+              desc: features don't import each other; move shared code to a shared package
         # The host runs modules; only cmd/kei-kun wires it (ADR 0003). Tests may build one.
         host-from-main:
           list-mode: lax

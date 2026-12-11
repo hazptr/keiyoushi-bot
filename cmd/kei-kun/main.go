@@ -1,11 +1,13 @@
 // Command kei-kun runs the keiyoushi Discord bot: it reads the configuration, builds the
-// modules and runs them on the host (ADR 0003).
+// modules and runs them on the host (ADR 0003). `kei-kun healthcheck` probes a running bot
+// instead (the container's healthcheck).
 package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -26,6 +28,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/db"
 	"github.com/hazptr/kei-kun/internal/gwext"
+	"github.com/hazptr/kei-kun/internal/healthcheck"
 	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/modlog"
@@ -53,12 +56,38 @@ const (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(command(os.Args[1:], os.Getenv, os.Stdout, time.Now()))
+	}
 	if err := run(); err != nil {
 		// run installs the configured logger as the default; before that (bad config) this is
 		// Go's built-in one. Either way the default is the right place for the last line.
 		slog.Error("fatal", slog.Any("err", err)) //nolint:sloglint // see above
 
 		os.Exit(1)
+	}
+}
+
+// command runs the subcommand args name, writing its result to out, and returns the exit
+// status.
+func command(args []string, get func(string) string, out io.Writer, now time.Time) int {
+	switch args[0] {
+	case "healthcheck":
+		r := &envReader{get: get}
+		path := r.healthFile()
+		if err := errors.Join(r.errs...); err != nil {
+			_, _ = fmt.Fprintf(out, "unhealthy: %v\n", err) // the exit status is the result
+			return 1
+		}
+		if err := healthcheck.Check(path, now); err != nil {
+			_, _ = fmt.Fprintf(out, "unhealthy: %v\n", err) // the exit status is the result
+			return 1
+		}
+		_, _ = fmt.Fprintln(out, "healthy") // the exit status is the result
+		return 0
+	default:
+		_, _ = fmt.Fprintf(out, "unknown command %q; the only one is healthcheck\n", args[0]) // the exit status is the result
+		return 2
 	}
 }
 
@@ -72,6 +101,11 @@ func run() error {
 	log.Info("starting", slog.String("version", version), slog.String("disgo", disgo.Version),
 		slog.Bool("shadow", cfg.Antispam.Shadow), slog.Uint64("guild", uint64(cfg.GuildID)),
 		slog.String("log_channels", cfg.Shared.Logs.String()))
+	// A report left by the previous run must not count while this one starts. Failing that only
+	// costs the probe (the job can't write there either, so it reads stale); the bot runs on.
+	if clearErr := healthcheck.Clear(cfg.HealthFile); clearErr != nil {
+		log.Warn("clear health report", slog.Any("err", clearErr))
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -91,7 +125,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	h, posts, err := buildHost(cfg, pool, client, log)
+	h, posts, err := buildHost(cfg, pool, client, client.Gateway, log)
 	if err != nil {
 		return err
 	}
@@ -128,9 +162,15 @@ func connect(ctx context.Context, client *bot.Client, h *host.Host, guildID snow
 	return nil
 }
 
+// gatewayState is what status and healthcheck read from the client's gateway.
+type gatewayState interface {
+	Latency() time.Duration
+	Status() gateway.Status
+}
+
 // buildHost builds the services and modules and registers them on a host, which run then adds
 // as the client's only event listener.
-func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, log *slog.Logger,
+func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, gw gatewayState, log *slog.Logger,
 ) (*host.Host, *logpost.Poster, error) {
 	shared := core.Fixed(cfg.Shared)
 	posts := logpost.New(client.Rest, time.Now, log)
@@ -139,8 +179,9 @@ func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, log *slog.Log
 		posts, time.Now, log)
 
 	h := host.New(host.Config{GuildID: cfg.GuildID, Intents: intents}, log)
-	st := status.New(version, time.Now(), h, client.Gateway)
-	if err := h.Register(posts, ml, as, st); err != nil {
+	st := status.New(version, time.Now(), h, gw)
+	hc := healthcheck.New(cfg.HealthFile, h, gw, time.Now, log)
+	if err := h.Register(posts, ml, as, st, hc); err != nil {
 		return nil, nil, fmt.Errorf("register modules: %w", err)
 	}
 	if err := h.Chain(as); err != nil {

@@ -17,7 +17,7 @@ With compose, they come from `.env` (copy `.env.example`). A change takes effect
 Every invalid value is reported at once and the bot exits with status 1 before connecting to anything.
 
 `cmd/kei-kun/config.go` reads the variables. The bootstrap values (token, guild, database, process
-logging) are checked there; the rest are settings groups, each checked by its owner: the shared group
+logging, health file) are checked there; the rest are settings groups, each checked by its owner: the shared group
 (staff roles and log channels, `core.Shared`), anti-spam's (`antispam.Settings`) and logging's
 (`modlog.Settings`). Their messages still name the variables below.
 
@@ -26,17 +26,18 @@ logging) are checked there; the rest are settings groups, each checked by its ow
 | Variable | Description |
 |---|---|
 | `DISCORD_TOKEN` | Bot token (Developer Portal → Bot → Reset Token). |
-| `GUILD_ID` | The server the bot serves. Slash commands are registered as guild commands here; events from any other guild are ignored. |
-| `DATABASE_URL` | Postgres connection URL, e.g. `postgres://keikun:pw@postgres:5432/keikun?sslmode=disable`. `compose.yaml` builds it from `POSTGRES_PASSWORD`, so set it yourself only when running the binary outside compose. |
-| `POSTGRES_PASSWORD` | Read by `compose.yaml` only (the Postgres container and `DATABASE_URL`). Letters and digits only: it goes into the URL unescaped. |
+| `GUILD_ID` | The server the bot serves. Slash commands are registered as guild commands here; events from any other guild are ignored. `0` is an error. |
+| `DATABASE_URL` | Postgres connection URL, e.g. `postgres://keikun@postgres:5432/keikun?sslmode=disable`. Settings it leaves out come from libpq's variables: the password from `PGPASSWORD` (or a password in the URL, percent-encoded). `compose.yaml` sets both, so set them yourself only when running the binary outside compose. |
+| `POSTGRES_PASSWORD` | Read by `compose.yaml` only: the Postgres container's password, passed to the bot as `PGPASSWORD`. Any characters (single-quote it in `.env` if it contains `$`). |
 
-## Mode and process logging
+## Mode and process
 
 | Variable | Default | Description |
 |---|---|---|
 | `SHADOW_MODE` | `true` | Anti-spam reports what it would do and does nothing. Unset means on, so a fresh deployment never starts banning by accident. Event logging is unaffected. See [antispam.md](antispam.md#shadow-mode). |
 | `LOG_LEVEL` | `info` | Process log level: `debug`, `info`, `warn`, `error` (case-insensitive; slog offsets such as `info+2` also work). |
 | `LOG_FORMAT` | `json` | Process log format on stdout: `json` or `text`. |
+| `HEALTH_FILE` | `kei-kun-health.json` in the temporary directory (`/tmp` in the image) | Where the bot writes the report `kei-kun healthcheck` reads ([architecture.md](architecture.md#health-check)). An absolute path; anything else is an error. Both must see the same value; in compose they share the environment. A report that can't be written is logged, never fatal. |
 
 ## Staff
 
@@ -85,4 +86,4 @@ Read by the test suite, never by the bot. `make test-db` sets them.
 |---|---|
 | `KEIKUN_TEST_DATABASE_URL` | Postgres server for integration tests. Each test gets its own schema there (`internal/testdb`). Unset: database tests skip. |
 | `KEIKUN_TEST_DB_REQUIRED` | Non-empty: database tests fail instead of skipping when `KEIKUN_TEST_DATABASE_URL` is unset. CI sets it. |
-| `KEIKUN_TEST_PG_IMAGE` | Image `scripts/test-db.sh` runs (default `postgres:17`). |
+| `KEIKUN_TEST_PG_IMAGE` | Image `scripts/test-db.sh` runs (default: the version `compose.yaml` pins). |

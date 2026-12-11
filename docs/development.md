@@ -20,7 +20,7 @@ To run the bot locally, see the README quick start; configuration is in [configu
 | `make vet` | `go vet ./...` |
 | `make lint` | `fmt-check`, `vet`, then golangci-lint with `.golangci.yml`. CI runs it too, after checking that `go mod tidy` changes nothing. |
 | `make test` | `go test -race ./...`. Database tests skip. |
-| `make test-db` | Every test, including database integration tests, against a throwaway `postgres:17` container (`kei-kun-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/modlog`. |
+| `make test-db` | Every test, including database integration tests, against a throwaway Postgres container of the version `compose.yaml` pins (`kei-kun-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/modlog`. |
 | `make build` | Static binary `./kei-kun` with the version from `git describe`. |
 | `make docker` | The production image, tagged `kei-kun:<version>` and `:latest`. |
 | `make hooks` | Points git at `scripts/hooks`. |
@@ -273,8 +273,9 @@ func TestSomething(t *testing.T) {
 }
 ```
 
-A development database migrated before the schema was split by owner (goose version 1 already
-applied) must be dropped and recreated; the split files don't apply on top of it.
+Until the first deployment the migrations are edited in place, so a development database migrated
+before such an edit (or before the schema was split by owner) must be dropped and recreated; goose
+doesn't re-run a version it has applied.
 
 `testdb.URL(t)` gives a bare connection URL with its own empty schema when a test needs to run
 migrations itself. Tests of `internal/db` are in the external package `db_test`, because `testdb`

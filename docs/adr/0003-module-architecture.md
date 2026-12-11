@@ -776,3 +776,6 @@ Not decided here; each needs its own ADR when it is wanted:
     can't be read).
   - **Anti-spam's verdict** is `Drop` whenever it acts in live mode, also when the action failed: the
     message is spam either way.
+- 2026-12-11, `fix-schema`: **one case per action.** The acting module opens its case; cases from the
+  audit log skip entries by the bot (`ID()`) and must carry `audit_entry_id` (a CHECK ties it to
+  `source = 'audit'`).

@@ -33,7 +33,7 @@ lint: fmt-check vet
 test:
 	go test -race ./...
 
-## test-db: every test, including database integration tests, against a throwaway postgres:17 container
+## test-db: every test, including database integration tests, against a throwaway Postgres container (the version compose runs)
 test-db:
 	scripts/test-db.sh -race -count=1 ./...
 

@@ -3,7 +3,7 @@
 # Usage: scripts/test-db.sh [go test args...]   (default: -race ./...)
 set -euo pipefail
 
-image=${KEIKUN_TEST_PG_IMAGE:-postgres:17}
+image=${KEIKUN_TEST_PG_IMAGE:-postgres:17.12-trixie}
 name="kei-kun-test-$$-$RANDOM"
 password=test
 

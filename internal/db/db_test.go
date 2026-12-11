@@ -1,9 +1,12 @@
 package db_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,7 +22,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 	for _, table := range []string{
-		"guild_config", "case_counters", "cases", "scheduled_actions", "tags", "tag_aliases",
+		"guild_config", "case_counters", "cases", "scheduled_actions", "tags", "tag_names",
 		"autoresponses", "stickies", "xp", "level_roles", "message_cache", "honeypot_hits",
 	} {
 		var n int
@@ -69,6 +72,41 @@ func TestInTx(t *testing.T) {
 			var n int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM case_counters`).Scan(&n); err != nil || n != tt.want {
 				t.Errorf("rows = %d (err %v), want %d", n, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestOpenPasswordFromEnv: a URL without a password takes it from PGPASSWORD, which is how
+// compose passes it (no password in DATABASE_URL).
+func TestOpenPasswordFromEnv(t *testing.T) {
+	base, err := url.Parse(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, ok := base.User.Password()
+	if !ok {
+		t.Skip("the test database URL has no password")
+	}
+	base.User = url.User(base.User.Username())
+	tests := []struct {
+		name, password string
+		ok             bool
+	}{
+		{"right password", password, true},
+		{"wrong password", password + "x", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PGPASSWORD", tt.password)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			pool, err := db.Open(ctx, base.String())
+			if err == nil {
+				pool.Close()
+			}
+			if (err == nil) != tt.ok {
+				t.Errorf("Open: %v, want success: %v", err, tt.ok)
 			}
 		})
 	}

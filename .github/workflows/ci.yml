@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17.12-trixie
         env:
           POSTGRES_PASSWORD: test
         ports:

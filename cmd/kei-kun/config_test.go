@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if c.Antispam.HoneypotAction != antispam.ActionBan || c.Antispam.HoneypotDeleteSpan != time.Hour {
 		t.Errorf("honeypot defaults: %v %v", c.Antispam.HoneypotAction, c.Antispam.HoneypotDeleteSpan)
+	}
+	if want := filepath.Join(os.TempDir(), "kei-kun-health.json"); c.HealthFile != want {
+		t.Errorf("health file %q, want %q", c.HealthFile, want)
 	}
 	if c.Antispam.Dup.Channels != 3 || c.Antispam.Dup.Window != 30*time.Second || c.Modlog.CacheTTL != 7*24*time.Hour {
 		t.Errorf("defaults: %+v", c)
@@ -71,6 +76,9 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"database URL missing", map[string]string{"DATABASE_URL": ""}, "DATABASE_URL"},
 		{"guild missing", map[string]string{"GUILD_ID": ""}, "GUILD_ID"},
 		{"guild not a number", map[string]string{"GUILD_ID": "abc"}, "GUILD_ID"},
+		{"guild zero", map[string]string{"GUILD_ID": "0"}, "GUILD_ID"},
+		{"guild zero, padded", map[string]string{"GUILD_ID": "000"}, "GUILD_ID"},
+		{"relative health file", map[string]string{"HEALTH_FILE": "health.json"}, "HEALTH_FILE"},
 		{"honeypot channel not a number", map[string]string{"HONEYPOT_CHANNEL_ID": "#spam"}, "HONEYPOT_CHANNEL_ID"},
 		{"alert role not a number", map[string]string{"ANTISPAM_ALERT_ROLE_ID": "mods"}, "ANTISPAM_ALERT_ROLE_ID"},
 		{"fallback log channel not a number", map[string]string{"LOG_CHANNEL_ID": "x"}, "LOG_CHANNEL_ID"},
