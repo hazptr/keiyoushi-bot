@@ -29,3 +29,4 @@ Not for decisions local to one feature that change no boundary; those go in the 
 |---|---|---|
 | [0001](0001-foundations.md) | Foundations: Go and disgo, Postgres, single binary, shadow mode | Accepted |
 | [0002](0002-code-standard-and-lint-gate.md) | Written code standard and lint gate | Accepted |
+| [0003](0003-module-architecture.md) | Module architecture, event dispatch and the rename to kei-kun | Proposed |
