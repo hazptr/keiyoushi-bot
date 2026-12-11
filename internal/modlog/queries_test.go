@@ -72,7 +72,25 @@ func TestQueryMessageMissing(t *testing.T) {
 	}
 }
 
-func TestQueryMessages(t *testing.T) {
+func TestQueryTakeMessage(t *testing.T) {
+	t.Parallel()
+	pool := testdb.Pool(t)
+	ctx := t.Context()
+	created := ts(time.Now().Add(-time.Minute))
+	m := CachedMessage{MessageID: snowflake.New(created), GuildID: 1, ChannelID: 2, AuthorID: 3, Content: "bye", CreatedAt: created}
+	if err := upsertMessage(ctx, pool, m); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := takeMessage(ctx, pool, m.MessageID)
+	if err != nil || !ok || got.Content != "bye" {
+		t.Fatalf("take = %+v, %v, %v; want the message", got, ok, err)
+	}
+	if _, ok, err := takeMessage(ctx, pool, m.MessageID); ok || err != nil {
+		t.Errorf("second take: ok=%v err=%v, want not cached", ok, err)
+	}
+}
+
+func TestQueryTakeMessages(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
 	ctx := t.Context()
@@ -87,7 +105,7 @@ func TestQueryMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := cachedMessages(ctx, pool, append(slices.Clone(ids), 999))
+	got, err := takeMessages(ctx, pool, append(slices.Clone(ids), 999))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +117,9 @@ func TestQueryMessages(t *testing.T) {
 			t.Errorf("not oldest first: %d before %d", got[i-1].MessageID, got[i].MessageID)
 		}
 	}
+	if again, err := takeMessages(ctx, pool, ids); err != nil || len(again) != 0 {
+		t.Errorf("second take = %v, %v; want nothing left", again, err)
+	}
 	for _, c := range []struct {
 		name string
 		ids  []snowflake.ID
@@ -107,7 +128,7 @@ func TestQueryMessages(t *testing.T) {
 		{"empty", []snowflake.ID{}},
 		{"unknown only", []snowflake.ID{999}},
 	} {
-		got, err := cachedMessages(ctx, pool, c.ids)
+		got, err := takeMessages(ctx, pool, c.ids)
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: Messages = %v, %v; want nothing", c.name, got, err)
 		}

@@ -302,7 +302,7 @@ func ModActionEmbed(a ModAction, targetName string, now time.Time) discord.Embed
 	colors := map[string]int{
 		"ban": discordfmt.ColorRed, "unban": discordfmt.ColorGreen, "kick": discordfmt.ColorOrange, "timeout": discordfmt.ColorOrange, "untimeout": discordfmt.ColorGreen,
 	}
-	reason := a.Reason
+	reason := discordfmt.Truncate(discordfmt.Escape(a.Reason), maxFieldValue)
 	if reason == "" {
 		reason = "*(no reason)*"
 	}
@@ -311,7 +311,7 @@ func ModActionEmbed(a ModAction, targetName string, now time.Time) discord.Embed
 		WithColor(colors[a.Kind]).
 		AddField("Member", discordfmt.UserLine(a.TargetID, targetName), false).
 		AddField("Moderator", fmt.Sprintf("<@%d>", a.ModeratorID), true).
-		AddField("Reason", discordfmt.Truncate(reason, maxFieldValue), false).
+		AddField("Reason", reason, false).
 		WithTimestamp(now)
 	if a.Until != nil {
 		e = e.AddField("Until", fmt.Sprintf("%s (%s)", discordfmt.Full(*a.Until), discordfmt.Relative(*a.Until)), true)

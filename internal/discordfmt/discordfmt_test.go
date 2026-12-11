@@ -22,13 +22,25 @@ func TestTruncate(t *testing.T) {
 		{"cut, counting runes", "héllo world", 5, "héll…"},
 		{"only the mark fits", "héllo", 1, "…"},
 		{"wide characters", "日本語のテキスト", 4, "日本語…"},
+		{"zero", "héllo", 0, ""},
+		{"negative", "héllo", -3, ""},
+		{"zero, empty", "", 0, ""},
+		{"user mention not cut", "hi <@1215000000000000020> there", 10, "hi …"},
+		{"nickname mention not cut", "hi <@!1215000000000000020>", 6, "hi …"},
+		{"role mention not cut", "<@&1215000000000000061> <@&1215000000000000062>", 30, "<@&1215000000000000061> …"},
+		{"channel mention not cut", "in <#1215000000000000041>!", 12, "in …"},
+		{"timestamp not cut", "at <t:1750000000:R> ok", 10, "at …"},
+		{"emoji not cut", "x <:kei:1215000000000000099> y", 8, "x …"},
+		{"cut right after a mention", "<@42> <@43>", 6, "<@42>…"},
+		{"cut at the mention's start", "ab <@42>", 4, "ab …"},
+		{"a lone < is text", "a < b and more", 6, "a < b…"},
 	}
 	for _, c := range cases {
 		got := Truncate(c.in, c.n)
 		if got != c.want {
 			t.Errorf("%s: Truncate(%q, %d) = %q, want %q", c.name, c.in, c.n, got, c.want)
 		}
-		if runes(got) > c.n {
+		if runes(got) > max(c.n, 0) {
 			t.Errorf("%s: Truncate(%q, %d) is %d runes", c.name, c.in, c.n, runes(got))
 		}
 	}
@@ -45,6 +57,9 @@ func TestQuote(t *testing.T) {
 		{"empty", "", 100, "*(no text)*"},
 		{"plain", "hi", 100, "```\nhi\n```"},
 		{"inner fence broken", "a```b", 100, "```\na`\u200b``b\n```"},
+		{"run of four", "a````b", 100, "```\na`\u200b`\u200b``b\n```"},
+		{"run of six", "``````", 100, "```\n`\u200b`\u200b``\u200b``\n```"},
+		{"limit below the fences", "hello", 3, "```\n\n```"},
 		{"fits exactly", strings.Repeat("x", 12), 20, "```\n" + strings.Repeat("x", 12) + "\n```"},
 		{"one over", strings.Repeat("x", 13), 20, "```\n" + strings.Repeat("x", 11) + "…\n```"},
 	}
@@ -69,6 +84,14 @@ func TestEscape(t *testing.T) {
 		{"strike and spoiler", "~~s~~ ||spoiler||", `\~\~s\~\~ \|\|spoiler\|\|`},
 		{"code", "`code`", "\\`code\\`"},
 		{"quote", "> quote", `\> quote`},
+		{"masked link", "[x](https://example.com)", `\[x\](https://example.com)`},
+		{"backslash before a marker", `\*bold*`, `\\\*bold\*`},
+		{"heading", "# big", `\# big`},
+		{"subtext", "-# small", `\-# small`},
+		{"list", "- item", `\- item`},
+		{"numbered list", "12. item", `12\. item`},
+		{"markers after a newline, indented", "a\n  # b\n-c\n3.d", "a\n  \\# b\n\\-c\n3\\.d"},
+		{"markers mid-line stay", "a # b - c 1. d", "a # b - c 1. d"},
 	}
 	for _, c := range cases {
 		if got := Escape(c.in); got != c.want {

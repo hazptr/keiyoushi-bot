@@ -93,17 +93,37 @@ func cachedMessage(ctx context.Context, q db.DBTX, id snowflake.ID) (CachedMessa
 	return m, true, nil
 }
 
-// cachedMessages returns the cached messages among ids, oldest first. If reading fails part
-// way, it returns the messages read so far with the error, so a log can still show them.
-func cachedMessages(ctx context.Context, q db.DBTX, ids []snowflake.ID) ([]CachedMessage, error) {
+// takeMessage removes a message from the cache and returns it; ok is false when it wasn't
+// cached.
+func takeMessage(ctx context.Context, q db.DBTX, id snowflake.ID) (CachedMessage, bool, error) {
+	m, err := scanMessage(q.QueryRow(ctx, `DELETE FROM message_cache WHERE message_id = $1 RETURNING `+messageCols, db.ID64(id)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CachedMessage{}, false, nil
+	}
+	if err != nil {
+		return CachedMessage{}, false, fmt.Errorf("take cached message %d: %w", id, err)
+	}
+	return m, true, nil
+}
+
+// takeMessages removes the cached messages among ids and returns them, oldest first. If reading
+// them back fails part way, it returns the messages read so far with the error.
+func takeMessages(ctx context.Context, q db.DBTX, ids []snowflake.ID) ([]CachedMessage, error) {
 	raw := make([]int64, len(ids))
 	for i, id := range ids {
 		raw[i] = db.ID64(id)
 	}
-	rows, err := q.Query(ctx, `SELECT `+messageCols+` FROM message_cache WHERE message_id = ANY($1) ORDER BY message_id`, raw)
+	rows, err := q.Query(ctx, `
+		WITH gone AS (DELETE FROM message_cache WHERE message_id = ANY($1) RETURNING `+messageCols+`)
+		SELECT `+messageCols+` FROM gone ORDER BY message_id`, raw)
 	if err != nil {
-		return nil, fmt.Errorf("query cached messages: %w", err)
+		return nil, fmt.Errorf("take cached messages: %w", err)
 	}
+	return collectMessages(rows)
+}
+
+// collectMessages reads rows of messageCols, returning those read before a failure with it.
+func collectMessages(rows pgx.Rows) ([]CachedMessage, error) {
 	defer rows.Close()
 	var out []CachedMessage
 	for rows.Next() {

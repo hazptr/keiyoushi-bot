@@ -27,6 +27,7 @@ const (
 	MethodDeleteBan     = "DeleteBan"
 	MethodUpdateMember  = "UpdateMember"
 	MethodGetMember     = "GetMember"
+	MethodGetUser       = "GetUser"
 	// MethodUpdateInteractionResponse edits an interaction's original response.
 	MethodUpdateInteractionResponse = "UpdateInteractionResponse"
 	// MethodCreateFollowupMessage sends an interaction follow-up.
@@ -73,6 +74,7 @@ type Rest struct {
 	blocks  map[string]chan struct{}
 	nextID  snowflake.ID
 	members map[snowflake.ID]discord.Member
+	users   map[snowflake.ID]discord.User
 }
 
 // ErrUnknownMember is what GetMember returns for a user SetMember didn't set.
@@ -86,6 +88,19 @@ func (r *Rest) SetMember(m discord.Member) {
 		r.members = make(map[snowflake.ID]discord.Member)
 	}
 	r.members[m.User.ID] = m
+}
+
+// ErrUnknownUser is what GetUser returns for a user SetUser didn't set.
+var ErrUnknownUser = errors.New("404 Not Found: Unknown User")
+
+// SetUser makes GetUser return u.
+func (r *Rest) SetUser(u discord.User) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.users == nil {
+		r.users = make(map[snowflake.ID]discord.User)
+	}
+	r.users[u.ID] = u
 }
 
 type failure struct {
@@ -245,6 +260,20 @@ func (r *Rest) GetMember(guildID, userID snowflake.ID, opts ...rest.RequestOpt) 
 	}
 	m.GuildID = guildID
 	return &m, nil
+}
+
+// GetUser records the fetch and returns the user SetUser set, or ErrUnknownUser.
+func (r *Rest) GetUser(userID snowflake.ID, opts ...rest.RequestOpt) (*discord.User, error) {
+	if err := r.record(Call{Method: MethodGetUser, UserID: userID}, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u, ok := r.users[userID]
+	if !ok {
+		return nil, ErrUnknownUser
+	}
+	return &u, nil
 }
 
 // UpdateInteractionResponse records the edit of the original response.

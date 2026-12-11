@@ -27,13 +27,16 @@ An empty variable falls back to `LOG_CHANNEL_ID`; a category with neither is off
 Discord sends no content with a delete event, and only the new content with an edit, so the bot stores
 every message it sees in `message_cache`:
 
-- Every new message in the guild is cached: all channels, including ignored and log channels, and bots'
-  messages. Stored: IDs, author username, bot flag, content, attachment metadata (ID, name, URL, proxy URL,
-  size, type), created and edited times.
+- Every new message in the guild is cached, bots' messages included, except in log channels and
+  channels in `LOG_IGNORED_CHANNEL_IDS`, whose messages are never logged. Stored: IDs, author username,
+  bot flag (bots and webhooks), content, attachment metadata (ID, name, URL, proxy URL, size, type),
+  created and edited times.
+- A forwarded message has no text or files of its own: its cached content and attachments are those of
+  the message it forwards, what the channel showed. Embeds (link previews, bots' embeds) are not stored.
 - An edit overwrites content, attachments, edited time and author username.
-- A delete leaves the row in place.
-- At start and then every hour (the `purge` job), rows created more than `MESSAGE_CACHE_TTL` (default 7 days) ago are
-  deleted. A zero or negative TTL empties the cache on each run, so keep it positive.
+- A delete or bulk delete removes the rows it reads.
+- At start and then every hour (the `purge` job), rows created more than `MESSAGE_CACHE_TTL` (default 7
+  days, must be above 0) ago are deleted.
 
 Only messages sent while the bot was running are in the cache. Attachment URLs are Discord CDN links and
 expire after a while; the files themselves are not kept.
@@ -41,13 +44,15 @@ expire after a while; the files themselves are not kept.
 ## Messages
 
 Edits and deletes are not logged in a log channel or a channel in `LOG_IGNORED_CHANNEL_IDS`, nor for
-the bot's own messages (for deletes, only recognised when the message is cached). Bulk deletes follow
-the same channel rules.
+messages by a bot (this one included) or a webhook; for deletes the author is known only when the
+message is cached, so an uncached one is logged. Bulk deletes follow the same channel rules and list
+every author.
 
 **Edit** (yellow, `Message edited`): author, channel, jump link, *Before* and *After* (each a code block
 up to 1024 characters), message ID in the footer. Skipped when the cached text equals the new text
 (link previews unfurling, pins). When the message isn't cached, *Before* reads `(not in cache)`, and the
-update is logged only if Discord marks it as edited.
+update is logged only if Discord's edit time is within a minute of the event: pins and late link
+previews resend a message with its old edit time.
 
 **Delete** (red, `Message deleted`): author, channel, when it was sent, the text (up to about 3900
 characters) and an *Attachments* field (name, link, size). If the message isn't cached: only the channel
@@ -80,7 +85,7 @@ embed (blue) per kind of change, sent together:
 ## Mod actions
 
 Read from audit log entries (`GUILD_AUDIT_LOG_ENTRY_CREATE`), so they include who did it and why,
-whether done through Discord, another bot or this one:
+whether done through Discord or another bot:
 
 | Audit entry | Logged as |
 |---|---|
@@ -90,16 +95,17 @@ whether done through Discord, another bot or this one:
 | Member update setting a timeout end later than the entry | `Member timed out` (orange), with *Until* |
 | Member update clearing the timeout or setting it in the past | `Timeout removed` (green) |
 
-Each shows the member (username if still in the member cache), the moderator and the reason
-(`(no reason)` if none). Other audit entries are ignored. These posts don't create cases yet (slice 2),
-and entries for actions the bot took itself are posted like the rest for now; both follow the rule in
-[architecture.md](architecture.md#cases-and-the-audit-log): no case and no post for the bot's own
-entries.
+Each shows the member (from the member cache, or fetched from Discord when a ban or kick has already
+removed them from it, with 5 s for the fetch; only the ID if that fails), the moderator and the reason
+(`(no reason)` if none).
+Other audit entries are ignored. Entries for actions the bot took itself are skipped: the module that
+acted posts its own alert or case ([architecture.md](architecture.md#cases-and-the-audit-log)). These
+posts don't create cases yet (slice 2).
 
 ## Shadow mode
 
-Shadow mode does not apply to logging: it logs the same either way. The anti-spam bans and timeouts
-taken in live mode show up here like any other mod action.
+Shadow mode does not apply to logging: it logs the same either way. Anti-spam's own bans and timeouts
+appear only as its alert, since the bot's own audit entries are skipped.
 
 ## Posting
 
@@ -146,6 +152,7 @@ the other channels.
   user (members) are handled in order; different channels and users are handled concurrently.
 - A cache read failure is logged at error level and the event is logged as if the message weren't cached.
   A cache write failure is logged; the log post still goes out.
+- A failed member fetch for a mod action is logged at error level; the post still goes out.
 - A failed post is logged at error level (with the channel) and not retried. All failures of one event
   are logged together, once.
 - A failed purge is logged, except during shutdown; the next run tries again.

@@ -458,6 +458,10 @@ func TestModActionEmbed(t *testing.T) {
 			t.Errorf("%s: member %q moderator %q reason %q", c.name, member.Value, mod.Value, reason.Value)
 		}
 	}
+	marked := ModActionEmbed(ModAction{Kind: "ban", Reason: "**spam** [x](https://e.com)"}, "", at())
+	if r, _ := field(marked, "Reason"); r.Value != `\*\*spam\*\* \[x\](https://e.com)` {
+		t.Errorf("reason = %q, want it escaped", r.Value)
+	}
 	long := ModActionEmbed(ModAction{Kind: "ban", Reason: strings.Repeat("r", 2000)}, "", at())
 	if r, _ := field(long, "Reason"); runes(r.Value) > maxFieldValue {
 		t.Errorf("reason is %d runes", runes(r.Value))
@@ -465,5 +469,22 @@ func TestModActionEmbed(t *testing.T) {
 	timeout := ModActionEmbed(ModAction{Kind: "timeout", Until: &until}, "", at())
 	if u, _ := field(timeout, "Until"); u.Value != "<t:1700000000:f> (<t:1700000000:R>)" {
 		t.Errorf("until = %q", u.Value)
+	}
+}
+
+func TestSettingsValidate(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		ttl  time.Duration
+		want bool // valid
+	}{{time.Nanosecond, true}, {7 * 24 * time.Hour, true}, {0, false}, {-time.Hour, false}}
+	for _, tt := range tests {
+		err := Settings{CacheTTL: tt.ttl}.Validate()
+		if (err == nil) != tt.want {
+			t.Errorf("Validate with TTL %v = %v, want valid %v", tt.ttl, err, tt.want)
+		}
+		if err != nil && !strings.Contains(err.Error(), "MESSAGE_CACHE_TTL") {
+			t.Errorf("error %q does not name MESSAGE_CACHE_TTL", err)
+		}
 	}
 }

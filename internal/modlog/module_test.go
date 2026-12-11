@@ -37,7 +37,7 @@ func TestMessageEventsKeepOrder(t *testing.T) {
 	posts := logpost.New(r, clock, log)
 	cfg := baseConfig()
 	m := New(core.Fixed(Settings{CacheTTL: cfg.CacheTTL}), core.Fixed(core.Shared{Logs: cfg.Channels}), pool, posts,
-		c.Caches, c, clock, log)
+		c.Caches, r, c, clock, log)
 	h := host.New(host.Config{GuildID: guildID, Intents: gateway.IntentGuildMessages | gateway.IntentGuildMembers |
 		gateway.IntentGuildModeration}, log)
 	if err := h.Register(listener{m: m}); err != nil {
@@ -83,7 +83,7 @@ func TestMessageEventsKeepOrder(t *testing.T) {
 
 func TestListenKeys(t *testing.T) {
 	t.Parallel()
-	m := New(core.Fixed(Settings{}), core.Fixed(core.Shared{}), nil, nil, nil, nil, clock, slog.New(slog.DiscardHandler))
+	m := New(core.Fixed(Settings{}), core.Fixed(core.Shared{}), nil, nil, nil, nil, nil, clock, slog.New(slog.DiscardHandler))
 	s := &core.Subscriptions{}
 	m.Listen(s)
 	user := discord.User{ID: authorID}

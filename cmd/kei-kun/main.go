@@ -174,7 +174,7 @@ func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, gw gatewaySta
 ) (*host.Host, *logpost.Poster, error) {
 	shared := core.Fixed(cfg.Shared)
 	posts := logpost.New(client.Rest, time.Now, log)
-	ml := modlog.New(core.Fixed(cfg.Modlog), shared, pool, posts, client.Caches, client, time.Now, log)
+	ml := modlog.New(core.Fixed(cfg.Modlog), shared, pool, posts, client.Caches, client.Rest, client, time.Now, log)
 	as := antispam.New(core.Fixed(cfg.Antispam), shared, pool, cases.NewService(), client.Rest, client.Caches, client,
 		posts, time.Now, log)
 

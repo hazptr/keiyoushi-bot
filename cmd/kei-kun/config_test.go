@@ -90,6 +90,8 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"integer, not whole", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "1.5"}, "DUPLICATE_MIN_TEXT_LENGTH"},
 		{"duration", map[string]string{"MESSAGE_CACHE_TTL": "7d"}, "MESSAGE_CACHE_TTL"},
 		{"duration, window", map[string]string{"DUPLICATE_WINDOW": "30"}, "DUPLICATE_WINDOW"},
+		{"cache TTL zero", map[string]string{"MESSAGE_CACHE_TTL": "0s"}, "MESSAGE_CACHE_TTL"},
+		{"cache TTL negative", map[string]string{"MESSAGE_CACHE_TTL": "-1h"}, "MESSAGE_CACHE_TTL"},
 		{"honeypot action", map[string]string{"HONEYPOT_ACTION": "kick"}, "HONEYPOT_ACTION"},
 		{"log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
 		{"log format", map[string]string{"LOG_FORMAT": "xml"}, "LOG_FORMAT"},

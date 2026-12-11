@@ -243,7 +243,7 @@ that keeps one case per action:
   a replayed entry a no-op. A check constraint holds `source = 'audit'` exactly when
   `audit_entry_id` is set.
 - The mod log skips the bot's own entries as well, since the acting module posts its own alert or case
-  ([logging.md](logging.md#mod-actions)). Until that lands in `modlog`, they are still posted.
+  ([logging.md](logging.md#mod-actions)).
 
 ## Shadow mode
 

@@ -105,7 +105,7 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	log := slog.New(logs)
 	posts := logpost.New(r, clock, log)
 	m := New(core.Fixed(Settings{IgnoredChannels: cfg.IgnoredChannels, CacheTTL: cfg.CacheTTL}),
-		core.Fixed(core.Shared{Logs: cfg.Channels}), pool, posts, c.Caches, c, clock, log)
+		core.Fixed(core.Shared{Logs: cfg.Channels}), pool, posts, c.Caches, r, c, clock, log)
 	return &harness{
 		svc:    newDispatcher(tb, cfg.GuildID, m, posts, log),
 		rest:   r,
@@ -265,7 +265,7 @@ func checkPosts(tb testing.TB, h *harness, want []post) {
 		}
 	}
 	for _, c := range h.rest.Calls() {
-		if c.Method != discordtest.MethodCreateMessage {
+		if c.Method != discordtest.MethodCreateMessage && c.Method != discordtest.MethodGetUser {
 			tb.Errorf("unexpected %s call", c.Method)
 		}
 	}

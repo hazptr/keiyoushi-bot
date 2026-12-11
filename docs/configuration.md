@@ -57,8 +57,8 @@ neither is not logged. See [logging.md](logging.md).
 | `LOG_CHANNEL_MEMBERS` | `LOG_CHANNEL_ID` | Joins and leaves. |
 | `LOG_CHANNEL_MEMBER_UPDATES` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |
 | `LOG_CHANNEL_MOD` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
-| `LOG_IGNORED_CHANNEL_IDS` | none | Channels whose message edits and deletes are not logged. The log channels themselves are always ignored. |
-| `MESSAGE_CACHE_TTL` | `168h` | How long message content stays in the cache that delete and edit logs read from. Not validated: keep it positive (see [logging.md](logging.md#message-cache)). |
+| `LOG_IGNORED_CHANNEL_IDS` | none | Channels whose message edits and deletes are not logged, and whose messages aren't cached. The log channels themselves are always ignored. |
+| `MESSAGE_CACHE_TTL` | `168h` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
 
 ## Anti-spam: honeypot
 

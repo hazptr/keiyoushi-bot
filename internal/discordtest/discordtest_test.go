@@ -135,3 +135,20 @@ func TestRestGetMember(t *testing.T) {
 		t.Errorf("calls = %+v", c)
 	}
 }
+
+func TestRestGetUser(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	r.SetUser(discord.User{ID: 7, Username: "seven"})
+
+	u, err := r.GetUser(7)
+	if err != nil || u.ID != 7 || u.Username != "seven" {
+		t.Errorf("GetUser(7) = %+v, %v", u, err)
+	}
+	if _, err := r.GetUser(9); !errors.Is(err, discordtest.ErrUnknownUser) {
+		t.Errorf("GetUser of an unknown user: %v, want ErrUnknownUser", err)
+	}
+	if c := r.Calls(); len(c) != 2 || c[1].Method != discordtest.MethodGetUser || c[1].UserID != 9 {
+		t.Errorf("calls = %+v", c)
+	}
+}
