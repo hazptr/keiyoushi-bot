@@ -43,6 +43,14 @@ make docker    # production image
 make hooks     # once per clone: pre-commit format + lint
 ```
 
+## Private docs
+
+`private-docs/` is a submodule pointing at a private, access-restricted repository with operational
+notes. If you have access, run `git submodule update --init --checkout private-docs` and read
+`private-docs/CLAUDE.md` before working; its rules apply on top of this file. Nothing from it is copied
+into this repository. It's not needed to build, test or contribute, and recursive clones skip it
+(`update = none`).
+
 ## Containers
 
 Clean up after yourself: `make test-db` starts its own Postgres container and removes it, and anything

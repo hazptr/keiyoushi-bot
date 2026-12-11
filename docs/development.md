@@ -107,3 +107,9 @@ no sleeps. See [code-standard.md](code-standard.md#tests).
 - The branch description states the architecture check result (above).
 - CI (`.github/workflows/ci.yml`: format and lint, tests with Postgres, Docker build) must be green
   before merge.
+
+## Private docs submodule
+
+`private-docs/` points at a private repository with operational notes for the maintainers. It's marked
+`update = none`, so ordinary and recursive clones skip it, and nothing in the build or tests uses it.
+With access: `git submodule update --init --checkout private-docs`.

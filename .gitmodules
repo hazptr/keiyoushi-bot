@@ -1,0 +1,4 @@
+[submodule "private-docs"]
+	path = private-docs
+	url = ../kei-kun-private.git
+	update = none
