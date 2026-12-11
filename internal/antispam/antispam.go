@@ -15,8 +15,8 @@ import (
 	"github.com/disgoorg/omit"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/keiyoushi-bot/internal/modlog"
-	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/kei-kun/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/store"
 )
 
 // Config configures anti-spam.

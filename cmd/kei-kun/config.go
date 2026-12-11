@@ -11,8 +11,8 @@ import (
 
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/keiyoushi-bot/internal/antispam"
-	"github.com/hazptr/keiyoushi-bot/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/modlog"
 )
 
 // Config is everything read from the environment. See .env.example.

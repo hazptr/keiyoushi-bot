@@ -1,12 +1,12 @@
 # Architecture
 
-keiyoushi-bot is one Go binary (`cmd/bot`) talking to the Discord gateway and REST API through
+kei-kun is one Go binary (`cmd/kei-kun`) talking to the Discord gateway and REST API through
 [disgo](https://github.com/disgoorg/disgo), with its state in Postgres. It serves one guild (`GUILD_ID`).
 Decisions behind this shape are recorded in [adr/](adr/README.md).
 
 ## Process
 
-On start, `cmd/bot/main.go`:
+On start, `cmd/kei-kun/main.go`:
 
 1. reads and validates the environment ([configuration.md](configuration.md)); any error exits with status 1;
 2. sets up the slog logger (JSON or text on stdout) as the process default;
@@ -25,7 +25,7 @@ On start, `cmd/bot/main.go`:
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `cmd/bot` | Config from the environment, wiring, process lifecycle, `/status` command. The only place that knows every feature. | everything below |
+| `cmd/kei-kun` | Config from the environment, wiring, process lifecycle, `/status` command. The only place that knows every feature. | everything below |
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)). `decide.go` is pure logic; `antispam.go` is the event listener and side effects. | `store`, `modlog` (embed helpers, `Post`: the one allowed exception, see [Layers](#layers)) |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)). `embeds.go` builds embeds (pure); `modlog.go` handles events and the purge job. | `store`, `gwext` |
 | `internal/store` | The pgx pool, embedded migrations, and the queries used so far. | pgx, goose |
@@ -46,7 +46,7 @@ Packages under `internal/` are in one of two layers:
   provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
 
 A feature may import shared packages, never another feature. A shared package never imports a feature.
-`cmd/bot` sits above both and is the only place that knows every feature. depguard enforces this
+`cmd/kei-kun` sits above both and is the only place that knows every feature. depguard enforces this
 (`.golangci.yml`, rule `features-independent`); a new feature package adds itself to that rule's deny
 list. When two features need the same code, it moves down into a shared package rather than one feature
 importing the other.
@@ -58,7 +58,7 @@ until slice 0b moves those helpers into a shared package; that ADR settles the e
 **Coming in slice 0b:** a `Module` interface (name, slash commands, event listeners, background jobs,
 health) that each feature package implements, Discord REST behind small consumer-side interfaces so
 modules are tested with fakes, per-module query files, and a thin core package for shared types.
-`cmd/bot` will then only wire modules together. Until then the boundaries above hold by convention.
+`cmd/kei-kun` will then only wire modules together. Until then the boundaries above hold by convention.
 
 ## Event flow
 
@@ -112,8 +112,8 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
    table tests, the listener/command code next to it, queries in the store with integration tests
    (`internal/testdb`).
 3. Schema changes: a new migration file.
-4. Configuration: parse and validate in `cmd/bot/config.go`, document in `.env.example` and
+4. Configuration: parse and validate in `cmd/kei-kun/config.go`, document in `.env.example` and
    [configuration.md](configuration.md).
-5. Wire it in `cmd/bot/main.go` (listener, commands, background jobs with the process context).
+5. Wire it in `cmd/kei-kun/main.go` (listener, commands, background jobs with the process context).
 6. Respect shadow mode if it acts on members or messages.
 7. Write `docs/<feature>.md`: behaviour, commands, config, permissions, failure behaviour, shadow mode.

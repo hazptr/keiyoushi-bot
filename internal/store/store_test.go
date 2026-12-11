@@ -10,8 +10,8 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hazptr/keiyoushi-bot/internal/store"
-	"github.com/hazptr/keiyoushi-bot/internal/testdb"
+	"github.com/hazptr/kei-kun/internal/store"
+	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
 // ts returns a timestamp Postgres round-trips exactly (microsecond precision, UTC).

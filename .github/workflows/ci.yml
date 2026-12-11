@@ -58,9 +58,9 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     env:
-      KBOT_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+      KEIKUN_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
       # Database tests fail instead of skipping if the URL is missing.
-      KBOT_TEST_DB_REQUIRED: "1"
+      KEIKUN_TEST_DB_REQUIRED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +86,6 @@ jobs:
           context: .
           push: false
           build-args: VERSION=${{ github.sha }}
-          tags: keiyoushi-bot:ci
+          tags: kei-kun:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max

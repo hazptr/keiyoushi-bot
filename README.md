@@ -1,4 +1,4 @@
-# keiyoushi-bot
+# kei-kun
 
 Discord bot for the keiyoushi server. It replaces Honeypot, Carl-bot (a slim set) and Amari, slice by slice.
 
@@ -67,10 +67,10 @@ The data lives in the `pgdata` volume. For a nightly dump, add this to the host'
 repo directory):
 
 ```sh
-0 4 * * * cd /path/to/keiyoushi-bot && docker compose exec -T postgres pg_dump -U kbot -Fc kbot > backups/kbot-$(date +\%F).dump
+0 4 * * * cd /path/to/kei-kun && docker compose exec -T postgres pg_dump -U keikun -Fc keikun > backups/keikun-$(date +\%F).dump
 ```
 
-To restore: `docker compose exec -T postgres pg_restore -U kbot -d kbot --clean < backups/kbot-YYYY-MM-DD.dump`.
+To restore: `docker compose exec -T postgres pg_restore -U keikun -d keikun --clean < backups/keikun-YYYY-MM-DD.dump`.
 
 ## Documentation
 

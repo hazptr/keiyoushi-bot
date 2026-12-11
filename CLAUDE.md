@@ -1,4 +1,4 @@
-# kei-kun (keiyoushi-bot)
+# kei-kun
 
 The keiyoushi Discord bot: replaces Carl-bot (slim set), Amari and Honeypot. Go + disgo, Postgres
 (pgx, goose), one binary in Docker. Overview and quick start: `README.md`; everything else is in `docs/`:

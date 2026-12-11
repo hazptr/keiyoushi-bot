@@ -1,6 +1,6 @@
 # Configuration
 
-The bot reads its configuration from environment variables once, at start (`cmd/bot/config.go`).
+The bot reads its configuration from environment variables once, at start (`cmd/kei-kun/config.go`).
 With compose, they come from `.env` (copy `.env.example`). A change takes effect on the next start
 (`docker compose up -d`).
 
@@ -22,7 +22,7 @@ Every invalid value is reported at once and the bot exits with status 1 before c
 |---|---|
 | `DISCORD_TOKEN` | Bot token (Developer Portal → Bot → Reset Token). |
 | `GUILD_ID` | The server the bot serves. Slash commands are registered as guild commands here; events from any other guild are ignored. |
-| `DATABASE_URL` | Postgres connection URL, e.g. `postgres://kbot:pw@postgres:5432/kbot?sslmode=disable`. `compose.yaml` builds it from `POSTGRES_PASSWORD`, so set it yourself only when running the binary outside compose. |
+| `DATABASE_URL` | Postgres connection URL, e.g. `postgres://keikun:pw@postgres:5432/keikun?sslmode=disable`. `compose.yaml` builds it from `POSTGRES_PASSWORD`, so set it yourself only when running the binary outside compose. |
 | `POSTGRES_PASSWORD` | Read by `compose.yaml` only (the Postgres container and `DATABASE_URL`). Letters and digits only: it goes into the URL unescaped. |
 
 ## Mode and process logging
@@ -78,6 +78,6 @@ Read by the test suite, never by the bot. `make test-db` sets them.
 
 | Variable | Description |
 |---|---|
-| `KBOT_TEST_DATABASE_URL` | Postgres server for integration tests. Each test gets its own schema there (`internal/testdb`). Unset: database tests skip. |
-| `KBOT_TEST_DB_REQUIRED` | Non-empty: database tests fail instead of skipping when `KBOT_TEST_DATABASE_URL` is unset. CI sets it. |
-| `KBOT_TEST_PG_IMAGE` | Image `scripts/test-db.sh` runs (default `postgres:17`). |
+| `KEIKUN_TEST_DATABASE_URL` | Postgres server for integration tests. Each test gets its own schema there (`internal/testdb`). Unset: database tests skip. |
+| `KEIKUN_TEST_DB_REQUIRED` | Non-empty: database tests fail instead of skipping when `KEIKUN_TEST_DATABASE_URL` is unset. CI sets it. |
+| `KEIKUN_TEST_PG_IMAGE` | Image `scripts/test-db.sh` runs (default `postgres:17`). |

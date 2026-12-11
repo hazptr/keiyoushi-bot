@@ -6,7 +6,7 @@ GOLANGCI_LINT_VERSION := v2.16.0
 GO_TOOLCHAIN := $(shell awk '/^toolchain /{print $$2}' go.mod)
 GOLANGCI_LINT := GOTOOLCHAIN=$(GO_TOOLCHAIN) go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-IMAGE ?= keiyoushi-bot
+IMAGE ?= kei-kun
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 .PHONY: all fmt fmt-check vet lint test test-db build docker clean hooks help
@@ -37,9 +37,9 @@ test:
 test-db:
 	scripts/test-db.sh -race -count=1 ./...
 
-## build: the bot binary at ./bot
+## build: the binary at ./kei-kun
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bot ./cmd/bot
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o kei-kun ./cmd/kei-kun
 
 ## docker: the production image
 docker:
@@ -52,7 +52,7 @@ hooks:
 
 ## clean: remove the built binary
 clean:
-	rm -f bot
+	rm -f kei-kun
 
 ## help: list targets
 help:

@@ -3,8 +3,8 @@
 # Usage: scripts/test-db.sh [go test args...]   (default: -race ./...)
 set -euo pipefail
 
-image=${KBOT_TEST_PG_IMAGE:-postgres:17}
-name="kbot-test-$$-$RANDOM"
+image=${KEIKUN_TEST_PG_IMAGE:-postgres:17}
+name="kei-kun-test-$$-$RANDOM"
 password=test
 
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
@@ -31,8 +31,8 @@ for i in $(seq 1 60); do
 	sleep 0.5
 done
 
-export KBOT_TEST_DATABASE_URL="postgres://postgres:${password}@127.0.0.1:${port}/postgres?sslmode=disable"
-export KBOT_TEST_DB_REQUIRED=1
+export KEIKUN_TEST_DATABASE_URL="postgres://postgres:${password}@127.0.0.1:${port}/postgres?sslmode=disable"
+export KEIKUN_TEST_DB_REQUIRED=1
 if [ $# -eq 0 ]; then
 	set -- -race ./...
 fi

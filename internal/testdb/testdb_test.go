@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hazptr/keiyoushi-bot/internal/testdb"
+	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
 func TestStoresAreIsolated(t *testing.T) {

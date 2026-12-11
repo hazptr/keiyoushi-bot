@@ -14,8 +14,8 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/keiyoushi-bot/internal/gwext"
-	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/kei-kun/internal/gwext"
+	"github.com/hazptr/kei-kun/internal/store"
 )
 
 // Channels are the log channels per category; zero means the category isn't logged.

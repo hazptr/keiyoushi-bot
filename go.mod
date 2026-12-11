@@ -1,4 +1,4 @@
-module github.com/hazptr/keiyoushi-bot
+module github.com/hazptr/kei-kun
 
 go 1.27
 

@@ -10,7 +10,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/kei-kun/internal/store"
 )
 
 func runes(s string) int { return len([]rune(s)) }

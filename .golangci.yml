@@ -110,7 +110,7 @@ linters:
       # Interfaces count by the package that declares them: a consumer-side interface in a feature
       # package is not listed, so errors through it (Discord REST, a store adapter) get wrapped.
       ignore-package-globs:
-        - github.com/hazptr/keiyoushi-bot/internal/store
+        - github.com/hazptr/kei-kun/internal/store
       ignore-sigs:
         - .Errorf(
         - errors.New(
@@ -158,14 +158,14 @@ linters:
           list-mode: lax
           files: ["**/internal/**"]
           deny:
-            - pkg: github.com/hazptr/keiyoushi-bot/internal/antispam$
+            - pkg: github.com/hazptr/kei-kun/internal/antispam$
               desc: features don't import each other; move shared code to a shared package
         # The one documented exception until slice 0b: antispam uses modlog's embed and posting helpers.
         modlog-helpers-antispam-only:
           list-mode: lax
           files: ["**/internal/**", "!**/internal/antispam/**"]
           deny:
-            - pkg: github.com/hazptr/keiyoushi-bot/internal/modlog$
+            - pkg: github.com/hazptr/kei-kun/internal/modlog$
               desc: features don't import each other; only antispam uses modlog's helpers until slice 0b
 
     cyclop:

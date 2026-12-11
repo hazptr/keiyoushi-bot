@@ -1,27 +1,29 @@
+name: kei-kun
+
 services:
   postgres:
     image: postgres:17
     restart: unless-stopped
     environment:
-      POSTGRES_USER: kbot
+      POSTGRES_USER: keikun
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: kbot
+      POSTGRES_DB: keikun
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U kbot -d kbot"]
+      test: ["CMD-SHELL", "pg_isready -U keikun -d keikun"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
 
-  bot:
+  kei-kun:
     build: .
-    image: keiyoushi-bot:latest
+    image: kei-kun:latest
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgres://kbot:${POSTGRES_PASSWORD}@postgres:5432/kbot?sslmode=disable
+      DATABASE_URL: postgres://keikun:${POSTGRES_PASSWORD}@postgres:5432/keikun?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy

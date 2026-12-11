@@ -1,6 +1,6 @@
 # Code standard
 
-This is the standard every change to keiyoushi-bot meets. Much of it is enforced by `make lint`
+This is the standard every change to kei-kun meets. Much of it is enforced by `make lint`
 (`.golangci.yml`, golangci-lint v2 at the version pinned in the `Makefile`), the pre-commit hook and CI;
 a rule followed by a linter name in parentheses is enforced by that linter, everything else is checked
 in review. Reviewers check structure, not just correctness. Why it is this strict:
@@ -40,7 +40,7 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
 
 ## Package layout and boundaries
 
-- `cmd/bot` wires things together and owns the process; it holds no feature logic (review).
+- `cmd/kei-kun` wires things together and owns the process; it holds no feature logic (review).
 - One feature, one package under `internal/`. Packages form layers
   ([architecture.md](architecture.md#layers)): a feature package may import shared packages but never
   another feature, and a shared package never imports a feature (depguard). Code two features need

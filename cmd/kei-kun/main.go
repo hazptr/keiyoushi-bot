@@ -21,10 +21,10 @@ import (
 	"github.com/disgoorg/omit"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/keiyoushi-bot/internal/antispam"
-	"github.com/hazptr/keiyoushi-bot/internal/gwext"
-	"github.com/hazptr/keiyoushi-bot/internal/modlog"
-	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/kei-kun/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/gwext"
+	"github.com/hazptr/kei-kun/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/store"
 )
 
 // Intents: GuildMembers, MessageContent are privileged (portal toggles); GuildModeration
@@ -183,7 +183,7 @@ func statusCommand(cfg Config, st *store.Store, started time.Time) handler.Slash
 			mode = "shadow (anti-spam only logs)"
 		}
 		embed := discord.NewEmbed().
-			WithTitle("keiyoushi-bot "+version).
+			WithTitle("kei-kun "+version).
 			WithColor(modlog.ColorBlue).
 			AddField("Mode", mode, true).
 			AddField("Up since", modlog.Relative(started), true).

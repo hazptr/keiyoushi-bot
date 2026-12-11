@@ -1,10 +1,10 @@
 // Package testdb gives integration tests an isolated, migrated database.
 //
-// Tests run against the Postgres server named by KBOT_TEST_DATABASE_URL. Each call creates a
+// Tests run against the Postgres server named by KEIKUN_TEST_DATABASE_URL. Each call creates a
 // fresh schema on that server, points a new connection pool at it through search_path, and
 // drops the schema when the test ends, so tests can run in parallel and never see each
-// other's rows. Without KBOT_TEST_DATABASE_URL the test is skipped, unless
-// KBOT_TEST_DB_REQUIRED is set (CI sets it), in which case it fails.
+// other's rows. Without KEIKUN_TEST_DATABASE_URL the test is skipped, unless
+// KEIKUN_TEST_DB_REQUIRED is set (CI sets it), in which case it fails.
 //
 // `make test-db` starts a throwaway server and sets both variables.
 package testdb
@@ -21,20 +21,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/kei-kun/internal/store"
 )
 
 // Environment variables read by this package.
 const (
-	EnvURL      = "KBOT_TEST_DATABASE_URL"
-	EnvRequired = "KBOT_TEST_DB_REQUIRED"
+	EnvURL      = "KEIKUN_TEST_DATABASE_URL"
+	EnvRequired = "KEIKUN_TEST_DB_REQUIRED"
 )
 
 // setupTimeout bounds creating, migrating and dropping a test schema.
 const setupTimeout = 30 * time.Second
 
 // URL returns a connection URL whose search_path is a new, empty schema that is dropped
-// when t ends. It skips t (or fails it, under KBOT_TEST_DB_REQUIRED) when no test database
+// when t ends. It skips t (or fails it, under KEIKUN_TEST_DB_REQUIRED) when no test database
 // is configured.
 func URL(tb testing.TB) string {
 	tb.Helper()
@@ -51,7 +51,7 @@ func URL(tb testing.TB) string {
 		tb.Fatalf("parse %s: %v", EnvURL, err)
 	}
 	// Lower case: search_path folds unquoted names.
-	schema := "kbot_test_" + strings.ToLower(rand.Text())
+	schema := "keikun_test_" + strings.ToLower(rand.Text())
 
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 	defer cancel()

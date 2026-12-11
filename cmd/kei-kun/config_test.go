@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hazptr/keiyoushi-bot/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/antispam"
 )
 
 func env(m map[string]string) func(string) string {
