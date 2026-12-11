@@ -1,0 +1,176 @@
+// Command bot runs the keiyoushi Discord bot.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/disgoorg/disgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/omit"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/hazptr/keiyoushi-bot/internal/antispam"
+	"github.com/hazptr/keiyoushi-bot/internal/gwext"
+	"github.com/hazptr/keiyoushi-bot/internal/modlog"
+	"github.com/hazptr/keiyoushi-bot/internal/store"
+)
+
+// Intents: GuildMembers, MessageContent are privileged (portal toggles); GuildModeration
+// carries bans and audit log entries.
+const intents = gateway.IntentGuilds |
+	gateway.IntentGuildMembers |
+	gateway.IntentGuildMessages |
+	gateway.IntentMessageContent |
+	gateway.IntentGuildModeration
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal", slog.Any("err", err))
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := loadConfigFromEnv()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	log := newLogger(cfg)
+	slog.SetDefault(log)
+	log.Info("starting", slog.String("version", version), slog.String("disgo", disgo.Version), slog.Bool("shadow", cfg.Shadow),
+		slog.Uint64("guild", uint64(cfg.GuildID)), slog.String("log_channels", cfg.Logs.String()))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	st, err := store.Open(dbCtx, cfg.DatabaseURL)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx, log); err != nil {
+		return err
+	}
+
+	ml := modlog.New(modlog.Config{
+		GuildID:         cfg.GuildID,
+		Channels:        cfg.Logs,
+		IgnoredChannels: cfg.LogIgnored,
+		CacheTTL:        cfg.CacheTTL,
+	}, st, log)
+	as := antispam.New(antispam.Config{
+		GuildID:            cfg.GuildID,
+		Shadow:             cfg.Shadow,
+		StaffRoles:         cfg.StaffRoles,
+		HoneypotChannel:    cfg.HoneypotChannel,
+		HoneypotAction:     cfg.HoneypotAction,
+		HoneypotDeleteSpan: cfg.HoneypotDeleteSpan,
+		Dup:                antispam.DupConfig{Channels: cfg.DupChannels, Window: cfg.DupWindow},
+		DupMinTextLen:      cfg.DupMinTextLen,
+		DupTimeout:         cfg.DupTimeout,
+		AlertChannel:       cfg.Logs.Mod,
+		AlertRoleID:        cfg.AlertRole,
+	}, st, log)
+
+	started := time.Now()
+	router := handler.New()
+	router.SlashCommand("/status", statusCommand(cfg, st, started))
+
+	client, err := disgo.New(cfg.Token,
+		bot.WithLogger(log),
+		bot.WithGatewayConfigOpts(gateway.WithIntents(intents)),
+		// Members are chunked so leave and nick/role logs have the old state. Messages use
+		// our own Postgres cache instead of disgo's.
+		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers)),
+		bot.WithMemberChunkingFilter(bot.MemberChunkingFilterIncludeGuildIDs(cfg.GuildID)),
+		bot.WithEventManagerConfigOpts(
+			bot.WithGatewayHandlers(gwext.Handlers()),
+			bot.WithAsyncEventsEnabled(),
+		),
+		bot.WithEventListeners(router, ml, as),
+	)
+	if err != nil {
+		return fmt.Errorf("build client: %w", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client.Close(closeCtx)
+		log.Info("disconnected")
+	}()
+
+	if err := handler.SyncCommands(client, commands, []snowflake.ID{cfg.GuildID}); err != nil {
+		return fmt.Errorf("register commands: %w", err)
+	}
+	if err := client.OpenGateway(ctx); err != nil {
+		return fmt.Errorf("open gateway: %w", err)
+	}
+
+	go ml.RunPurge(ctx, time.Hour)
+
+	log.Info("running")
+	<-ctx.Done()
+	log.Info("shutting down")
+	return nil
+}
+
+func newLogger(cfg Config) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
+	if cfg.LogFormat == "text" {
+		return slog.New(slog.NewTextHandler(os.Stdout, opts))
+	}
+	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+}
+
+var staffPerms = discord.PermissionManageMessages
+
+var commands = []discord.ApplicationCommandCreate{
+	discord.SlashCommandCreate{
+		Name:                     "status",
+		Description:              "Show the bot's status",
+		DefaultMemberPermissions: omit.NewPtr(staffPerms),
+		Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
+	},
+}
+
+func statusCommand(cfg Config, st *store.Store, started time.Time) handler.SlashCommandHandler {
+	return func(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+		dbState := "ok"
+		var cached int64
+		if err := st.Pool.QueryRow(e.Ctx, `SELECT count(*) FROM message_cache`).Scan(&cached); err != nil {
+			dbState = "error: " + err.Error()
+			if errors.Is(err, context.DeadlineExceeded) {
+				dbState = "timeout"
+			}
+		}
+		mode := "live"
+		if cfg.Shadow {
+			mode = "shadow (anti-spam only logs)"
+		}
+		embed := discord.NewEmbed().
+			WithTitle("keiyoushi-bot "+version).
+			WithColor(modlog.ColorBlue).
+			AddField("Mode", mode, true).
+			AddField("Up since", modlog.Relative(started), true).
+			AddField("Database", dbState, true).
+			AddField("Cached messages", fmt.Sprint(cached), true).
+			AddField("Gateway ping", e.Client().Gateway.Latency().Round(time.Millisecond).String(), true)
+		return e.CreateMessage(discord.NewMessageCreate().WithEmbeds(embed).WithEphemeral(true))
+	}
+}

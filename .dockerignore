@@ -1,0 +1,6 @@
+.git
+.env
+*.md
+!README.md
+compose.yaml
+backups/
