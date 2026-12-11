@@ -28,7 +28,7 @@ func Handlers() map[gateway.EventType]bot.GatewayEventHandler {
 	return h
 }
 
-func handleBulk(client *bot.Client, seq int, shardID int, e gateway.EventMessageDeleteBulk) {
+func handleBulk(client *bot.Client, seq, shardID int, e gateway.EventMessageDeleteBulk) {
 	for _, id := range e.IDs {
 		client.Caches.RemoveMessage(e.ChannelID, id)
 	}

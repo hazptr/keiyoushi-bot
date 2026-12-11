@@ -1,6 +1,8 @@
 package antispam
 
 import (
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -8,7 +10,82 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 )
 
+func TestParseHoneypotAction(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in      string
+		want    Action
+		wantErr bool
+	}{
+		{"", ActionBan, false},
+		{"ban", ActionBan, false},
+		{"BAN", ActionBan, false},
+		{"\tsoftban\n", ActionSoftban, false},
+		{"SoftBan", ActionSoftban, false},
+		{"kick", ActionNone, true},
+		{"timeout", ActionNone, true},
+		{"soft ban", ActionNone, true},
+	}
+	for _, c := range cases {
+		got, err := ParseHoneypotAction(c.in)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("ParseHoneypotAction(%q) = %q, %v; want %q, error %v", c.in, got, err, c.want, c.wantErr)
+		}
+	}
+}
+
+func TestAuthorExempt(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		author Author
+		want   bool
+	}{
+		{Author{}, false},
+		{Author{Bot: true}, true},
+		{Author{System: true}, true},
+		{Author{Staff: true}, true},
+		{Author{IsOwner: true}, true},
+	}
+	for _, c := range cases {
+		if got := c.author.Exempt(); got != c.want {
+			t.Errorf("%+v.Exempt() = %v, want %v", c.author, got, c.want)
+		}
+	}
+}
+
+func TestIsStaff(t *testing.T) {
+	t.Parallel()
+	staffRoles := []snowflake.ID{100, 101}
+	plain := discord.PermissionSendMessages | discord.PermissionAttachFiles | discord.PermissionViewChannel
+	cases := []struct {
+		name       string
+		roles      []snowflake.ID
+		staffRoles []snowflake.ID
+		perms      discord.Permissions
+		want       bool
+	}{
+		{"staff role", []snowflake.ID{5, 101}, staffRoles, 0, true},
+		{"plain member", []snowflake.ID{5}, staffRoles, plain, false},
+		{"no roles, no perms", nil, staffRoles, 0, false},
+		{"no staff roles configured", []snowflake.ID{100}, nil, plain, false},
+		{"administrator", nil, nil, discord.PermissionAdministrator, true},
+		{"manage server", nil, nil, discord.PermissionManageGuild, true},
+		{"ban members", nil, nil, discord.PermissionBanMembers, true},
+		{"kick members", nil, nil, discord.PermissionKickMembers, true},
+		{"moderate members", nil, nil, discord.PermissionModerateMembers, true},
+		{"manage messages", nil, nil, discord.PermissionManageMessages, true},
+		{"manage channels is not staff", nil, nil, discord.PermissionManageChannels, false},
+		{"manage roles is not staff", nil, nil, discord.PermissionManageRoles, false},
+	}
+	for _, c := range cases {
+		if got := IsStaff(c.roles, c.staffRoles, c.perms); got != c.want {
+			t.Errorf("%s: IsStaff = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestHoneypotDecision(t *testing.T) {
+	t.Parallel()
 	const pot, other = snowflake.ID(10), snowflake.ID(11)
 	cases := []struct {
 		name    string
@@ -22,6 +99,7 @@ func TestHoneypotDecision(t *testing.T) {
 		{"member in pot softbans", pot, pot, Author{}, ActionSoftban, ActionSoftban},
 		{"other channel", pot, other, Author{}, ActionBan, ActionNone},
 		{"no pot configured", 0, pot, Author{}, ActionBan, ActionNone},
+		{"no pot, zero channel", 0, 0, Author{}, ActionBan, ActionNone},
 		{"staff exempt", pot, pot, Author{Staff: true}, ActionBan, ActionNone},
 		{"bot exempt", pot, pot, Author{Bot: true}, ActionBan, ActionNone},
 		{"system exempt", pot, pot, Author{System: true}, ActionBan, ActionNone},
@@ -34,137 +112,209 @@ func TestHoneypotDecision(t *testing.T) {
 	}
 }
 
-func TestParseHoneypotAction(t *testing.T) {
-	for in, want := range map[string]Action{"": ActionBan, "ban": ActionBan, " SoftBan ": ActionSoftban} {
-		got, err := ParseHoneypotAction(in)
-		if err != nil || got != want {
-			t.Errorf("%q: got %q, %v", in, got, err)
+func TestNormalize(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{"   \n\t ", ""},
+		{"  Free   NITRO\n\nhere ", "free nitro here"},
+		{"\tline one\r\nline two", "line one line two"},
+		{"free\u200bnitro", "freenitro"},               // zero-width space
+		{"discord.gift/abc\u200d", "discord.gift/abc"}, // zero-width joiner
+		{"\ufefffree nitro\u2060", "free nitro"},       // BOM, word joiner
+		{"\u202efree nitro", "free nitro"},             // right-to-left override
+		{"\u200b\u200d", ""},                           // only invisible characters
+		{"ＦＲＥＥ nitro", "free nitro"},                   // full-width letters
+		{"free\u00a0nitro", "free nitro"},              // no-break space
+		{"free\u3000nitro", "free nitro"},              // ideographic space
+		{"\ufb01ve", "five"},                           // fi ligature
+		{"cafe\u0301", "café"},                         // combining accent composes
+		{"ÄÖÜ ΣΑΣ", "äöü σασ"},
+		{"𝐟𝐫𝐞𝐞", "free"}, // mathematical bold
+	}
+	for _, c := range cases {
+		if got := Normalize(c.in); got != c.want {
+			t.Errorf("Normalize(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	if _, err := ParseHoneypotAction("kick"); err == nil {
-		t.Error("kick: want error")
-	}
 }
 
-func TestIsStaff(t *testing.T) {
-	staff := []snowflake.ID{100, 101}
-	if !IsStaff([]snowflake.ID{5, 101}, staff, 0) {
-		t.Error("staff role not recognised")
-	}
-	if IsStaff([]snowflake.ID{5}, staff, discord.PermissionSendMessages|discord.PermissionAttachFiles) {
-		t.Error("plain member counted as staff")
-	}
-	if !IsStaff(nil, nil, discord.PermissionManageMessages) {
-		t.Error("manage messages should count as staff")
-	}
-	if !IsStaff(nil, nil, discord.PermissionAdministrator) {
-		t.Error("administrator should count as staff")
-	}
-}
+func TestAttachmentKey(t *testing.T) {
+	t.Parallel()
+	img := AttachmentInfo{Size: 1234, Width: 10, Height: 20, ContentType: "image/png", Filename: "a.png", Placeholder: "abc"}
+	renamed := img
+	renamed.Filename, renamed.ContentType = "b.jpg", "image/jpeg"
+	resized := img
+	resized.Width = 11
+	file := AttachmentInfo{Size: 5, ContentType: "application/zip", Filename: "X.zip"}
+	fileLower := file
+	fileLower.Filename = "x.zip"
+	fileOtherSize := file
+	fileOtherSize.Size = 6
 
-func TestNormalize(t *testing.T) {
-	cases := map[string]string{
-		"  Free   NITRO\n\nhere ": "free nitro here",
-		"free​nitro":              "freenitro",
-		"ＦＲＥＥ nitro":              "free nitro",
-		"discord.gift/abc‍":       "discord.gift/abc",
-		"\tline one\r\nline two":  "line one line two",
-		"":                        "",
+	if got := img.Key(); got != "img:1234:10x20:abc" {
+		t.Errorf("image key = %q", got)
 	}
-	for in, want := range cases {
-		if got := Normalize(in); got != want {
-			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+	if got := file.Key(); got != "file:5:application/zip:x.zip" {
+		t.Errorf("file key = %q", got)
+	}
+	same := []struct {
+		name string
+		a, b AttachmentInfo
+	}{
+		{"image key ignores file name and type", img, renamed},
+		{"file key ignores file name case", file, fileLower},
+	}
+	for _, c := range same {
+		if c.a.Key() != c.b.Key() {
+			t.Errorf("%s: %q != %q", c.name, c.a.Key(), c.b.Key())
+		}
+	}
+	differ := []struct {
+		name string
+		a, b AttachmentInfo
+	}{
+		{"image dimensions", img, resized},
+		{"file size", file, fileOtherSize},
+	}
+	for _, c := range differ {
+		if c.a.Key() == c.b.Key() {
+			t.Errorf("%s: keys should differ, both %q", c.name, c.a.Key())
 		}
 	}
 }
 
 func TestMessageKeys(t *testing.T) {
-	img := AttachmentInfo{Size: 1234, Width: 10, Height: 20, ContentType: "image/png", Filename: "a.png", Placeholder: "abc"}
-	keys := MessageKeys("Hello  there friend", []AttachmentInfo{img, img}, 10)
-	if len(keys) != 2 || keys[0] != "text:hello there friend" || keys[1] != img.Key() {
-		t.Fatalf("keys = %q", keys)
+	t.Parallel()
+	img := AttachmentInfo{Size: 1234, Width: 10, Height: 20, Placeholder: "abc"}
+	zip := AttachmentInfo{Size: 5, ContentType: "application/zip", Filename: "x.zip"}
+	cases := []struct {
+		name    string
+		content string
+		atts    []AttachmentInfo
+		minLen  int
+		want    []string
+	}{
+		{"text only", "Hello  there friend", nil, 10, []string{"text:hello there friend"}},
+		{"short text ignored", "hi", nil, 10, nil},
+		{"length counted after normalising", "  a  b  c  ", nil, 6, nil},
+		{"exactly the minimum", "abcde", nil, 5, []string{"text:abcde"}},
+		{"minimum counts runes, not bytes", "ééééé", nil, 5, []string{"text:ééééé"}},
+		{"one rune short", "éééé", nil, 5, nil},
+		{"empty text never a key", "", nil, 0, nil},
+		{"whitespace text never a key", " \n ", nil, 0, nil},
+		{"attachments always count", "", []AttachmentInfo{img}, 10, []string{img.Key()}},
+		{"short caption, attachment kept", "hi", []AttachmentInfo{img}, 10, []string{img.Key()}},
+		{
+			"text first, then attachments", "spam spam spam",
+			[]AttachmentInfo{img, zip},
+			10,
+			[]string{"text:spam spam spam", img.Key(), zip.Key()},
+		},
+		{"identical attachments once", "", []AttachmentInfo{img, img, zip, img}, 10, []string{img.Key(), zip.Key()}},
 	}
-	if keys := MessageKeys("hi", nil, 10); len(keys) != 0 {
-		t.Errorf("short text should not be a key: %q", keys)
-	}
-	renamed := img
-	renamed.Filename = "b.png"
-	if renamed.Key() != img.Key() {
-		t.Error("image key should ignore the file name")
-	}
-	file := AttachmentInfo{Size: 5, ContentType: "application/zip", Filename: "X.zip"}
-	if file.Key() != "file:5:application/zip:x.zip" {
-		t.Errorf("file key = %q", file.Key())
+	for _, c := range cases {
+		if got := MessageKeys(c.content, c.atts, c.minLen); !slices.Equal(got, c.want) {
+			t.Errorf("%s: MessageKeys = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
+// t0 is the base time of detector test posts.
+func t0() time.Time { return time.Unix(1_700_000_000, 0) }
+
+func observe(d *Detector, user, ch, msg snowflake.ID, dt time.Duration, keys ...string) Verdict {
+	return d.Observe(Post{UserID: user, ChannelID: ch, MessageID: msg, Keys: keys, At: t0().Add(dt)})
+}
+
 func TestDetectorTriggersOnThirdChannel(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
-	keys := []string{"text:free nitro"}
-	post := func(ch, msg snowflake.ID, dt time.Duration) Verdict {
-		return d.Observe(Post{UserID: 1, ChannelID: ch, MessageID: msg, Keys: keys, At: t0.Add(dt)})
-	}
-	if v := post(10, 1, 0); v.Triggered {
+	key := "text:free nitro"
+	if v := observe(d, 1, 10, 1, 0, key); v.Triggered {
 		t.Fatal("triggered on first copy")
 	}
-	if v := post(10, 2, time.Second); v.Triggered {
+	if v := observe(d, 1, 10, 2, time.Second, key); v.Triggered {
 		t.Fatal("same channel twice must not count as two channels")
 	}
-	if v := post(11, 3, 2*time.Second); v.Triggered {
+	if v := observe(d, 1, 11, 3, 2*time.Second, key); v.Triggered {
 		t.Fatal("triggered on second channel")
 	}
-	v := post(12, 4, 3*time.Second)
+	v := observe(d, 1, 12, 4, 3*time.Second, key)
 	if !v.Triggered {
 		t.Fatal("did not trigger on third channel")
 	}
-	if len(v.Channels) != 3 || len(v.Messages) != 4 || v.Key != keys[0] {
+	wantMsgs := []MessageRef{{10, 1}, {10, 2}, {11, 3}, {12, 4}}
+	if v.Key != key || !slices.Equal(v.Channels, []snowflake.ID{10, 11, 12}) || !slices.Equal(v.Messages, wantMsgs) {
 		t.Fatalf("verdict = %+v", v)
 	}
 	// History is cleared after a trigger.
-	if v := post(13, 5, 4*time.Second); v.Triggered {
+	if v := observe(d, 1, 13, 5, 4*time.Second, key); v.Triggered {
 		t.Fatal("re-triggered right after a trigger")
 	}
 }
 
+func TestDetectorTriggerClearsOtherKeysToo(t *testing.T) {
+	t.Parallel()
+	d := NewDetector(DupConfig{Channels: 2, Window: time.Minute})
+	observe(d, 1, 10, 1, 0, "text:other")
+	observe(d, 1, 10, 2, time.Second, "text:spam")
+	if v := observe(d, 1, 11, 3, 2*time.Second, "text:spam"); !v.Triggered {
+		t.Fatal("spam should trigger")
+	}
+	if v := observe(d, 1, 11, 4, 3*time.Second, "text:other"); v.Triggered {
+		t.Fatal("history of the other key should have been cleared by the trigger")
+	}
+}
+
 func TestDetectorWindow(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
-	keys := []string{"text:spam spam spam"}
-	d.Observe(Post{UserID: 1, ChannelID: 10, MessageID: 1, Keys: keys, At: t0})
-	d.Observe(Post{UserID: 1, ChannelID: 11, MessageID: 2, Keys: keys, At: t0.Add(20 * time.Second)})
-	if v := d.Observe(Post{UserID: 1, ChannelID: 12, MessageID: 3, Keys: keys, At: t0.Add(31 * time.Second)}); v.Triggered {
+	key := "text:spam spam spam"
+	observe(d, 1, 10, 1, 0, key)
+	observe(d, 1, 11, 2, 20*time.Second, key)
+	if v := observe(d, 1, 12, 3, 31*time.Second, key); v.Triggered {
 		t.Fatal("first copy is outside the window and must not count")
 	}
-	if v := d.Observe(Post{UserID: 1, ChannelID: 13, MessageID: 4, Keys: keys, At: t0.Add(32 * time.Second)}); !v.Triggered {
+	if v := observe(d, 1, 13, 4, 32*time.Second, key); !v.Triggered {
 		t.Fatal("three channels within the window should trigger")
 	}
 }
 
-func TestDetectorSeparatesUsersAndKeys(t *testing.T) {
+func TestDetectorWindowBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
+	key := "text:boundary case"
+	observe(d, 1, 10, 1, 0, key)
+	observe(d, 1, 11, 2, 10*time.Second, key)
+	if v := observe(d, 1, 12, 3, 30*time.Second, key); !v.Triggered {
+		t.Fatal("a copy exactly one window old still counts")
+	}
+}
+
+func TestDetectorSeparatesUsersAndKeys(t *testing.T) {
+	t.Parallel()
+	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
 	for i, ch := range []snowflake.ID{10, 11, 12} {
-		if v := d.Observe(Post{UserID: snowflake.ID(i + 1), ChannelID: ch, MessageID: snowflake.ID(i), Keys: []string{"text:same"}, At: t0}); v.Triggered {
+		if v := observe(d, snowflake.ID(i+1), ch, snowflake.ID(i), 0, "text:same"); v.Triggered {
 			t.Fatal("different users must not add up")
 		}
 	}
 	for i, ch := range []snowflake.ID{10, 11, 12} {
-		key := []string{"text:different " + string(rune('a'+i))}
-		if v := d.Observe(Post{UserID: 9, ChannelID: ch, MessageID: snowflake.ID(100 + i), Keys: key, At: t0}); v.Triggered {
+		if v := observe(d, 9, ch, snowflake.ID(100+i), 0, "text:different "+string(rune('a'+i))); v.Triggered {
 			t.Fatal("different texts must not add up")
 		}
 	}
 }
 
 func TestDetectorAttachmentKey(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
 	img := AttachmentInfo{Size: 99, Width: 1, Height: 1, Placeholder: "p"}
 	var v Verdict
 	for i, text := range []string{"look at this one", "hey everyone check", "omg wow amazing"} {
-		keys := MessageKeys(text, []AttachmentInfo{img}, 10)
-		v = d.Observe(Post{UserID: 1, ChannelID: snowflake.ID(10 + i), MessageID: snowflake.ID(i), Keys: keys, At: t0.Add(time.Duration(i) * time.Second)})
+		v = observe(d, 1, snowflake.ID(10+i), snowflake.ID(i), time.Duration(i)*time.Second,
+			MessageKeys(text, []AttachmentInfo{img}, 10)...)
 	}
 	if !v.Triggered || v.Key != img.Key() {
 		t.Fatalf("same image with different captions should trigger: %+v", v)
@@ -172,22 +322,82 @@ func TestDetectorAttachmentKey(t *testing.T) {
 }
 
 func TestDetectorOutOfOrder(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
-	keys := []string{"text:x y z w v u"}
-	d.Observe(Post{UserID: 1, ChannelID: 10, MessageID: 2, Keys: keys, At: t0.Add(2 * time.Second)})
-	d.Observe(Post{UserID: 1, ChannelID: 11, MessageID: 1, Keys: keys, At: t0})
-	if v := d.Observe(Post{UserID: 1, ChannelID: 12, MessageID: 3, Keys: keys, At: t0.Add(time.Second)}); !v.Triggered {
+	key := "text:x y z w v u"
+	observe(d, 1, 10, 2, 2*time.Second, key)
+	observe(d, 1, 11, 1, 0, key)
+	if v := observe(d, 1, 12, 3, time.Second, key); !v.Triggered {
 		t.Fatal("out-of-order events within the window should trigger")
 	}
 }
 
+func TestDetectorConfigEdges(t *testing.T) {
+	t.Parallel()
+	t.Run("one channel triggers on the first post", func(t *testing.T) {
+		t.Parallel()
+		d := NewDetector(DupConfig{Channels: 1, Window: time.Minute})
+		if v := observe(d, 1, 10, 1, 0, "text:k"); !v.Triggered {
+			t.Fatal("want trigger")
+		}
+	})
+	t.Run("zero channels never triggers", func(t *testing.T) {
+		t.Parallel()
+		d := NewDetector(DupConfig{Channels: 0, Window: time.Minute})
+		if v := observe(d, 1, 10, 1, 0, "text:k"); v.Triggered {
+			t.Fatal("want no trigger")
+		}
+		if len(d.recent) != 0 {
+			t.Fatal("a disabled detector should keep nothing")
+		}
+	})
+	t.Run("posts without keys are not recorded", func(t *testing.T) {
+		t.Parallel()
+		d := NewDetector(DupConfig{Channels: 2, Window: time.Minute})
+		if v := observe(d, 1, 10, 1, 0); v.Triggered {
+			t.Fatal("want no trigger")
+		}
+		if len(d.recent) != 0 {
+			t.Fatal("keyless post was recorded")
+		}
+	})
+}
+
 func TestDetectorSweepsIdleUsers(t *testing.T) {
+	t.Parallel()
 	d := NewDetector(DupConfig{Channels: 3, Window: 30 * time.Second})
-	t0 := time.Unix(1_700_000_000, 0)
-	d.Observe(Post{UserID: 1, ChannelID: 10, MessageID: 1, Keys: []string{"text:a"}, At: t0})
-	d.Observe(Post{UserID: 2, ChannelID: 10, MessageID: 2, Keys: []string{"text:b"}, At: t0.Add(time.Minute)})
+	observe(d, 1, 10, 1, 0, "text:a")
+	observe(d, 2, 10, 2, time.Minute, "text:b")
 	if _, ok := d.recent[1]; ok {
 		t.Fatal("idle user's history should be swept")
+	}
+	if _, ok := d.recent[2]; !ok {
+		t.Fatal("active user's history should be kept")
+	}
+}
+
+func TestDetectorConcurrentUse(t *testing.T) {
+	t.Parallel()
+	d := NewDetector(DupConfig{Channels: 3, Window: time.Minute})
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		triggers int
+	)
+	for u := range 8 {
+		for ch := range 3 {
+			wg.Go(func() {
+				v := observe(d, snowflake.ID(u+1), snowflake.ID(10+ch), snowflake.ID(u*10+ch), time.Duration(ch)*time.Millisecond, "text:same spam")
+				if v.Triggered {
+					mu.Lock()
+					triggers++
+					mu.Unlock()
+				}
+			})
+		}
+	}
+	wg.Wait()
+	if triggers != 8 {
+		t.Fatalf("got %d triggers, want one per user (8)", triggers)
 	}
 }

@@ -68,8 +68,8 @@ func (s *Service) OnEvent(ev bot.Event) {
 	}
 
 	infos := make([]AttachmentInfo, len(e.Message.Attachments))
-	for i, a := range e.Message.Attachments {
-		infos[i] = attachmentInfo(a)
+	for i := range e.Message.Attachments {
+		infos[i] = attachmentInfo(&e.Message.Attachments[i])
 	}
 	v := s.dup.Observe(Post{
 		UserID:    e.Message.Author.ID,
@@ -83,7 +83,7 @@ func (s *Service) OnEvent(ev bot.Event) {
 	}
 }
 
-func attachmentInfo(a discord.Attachment) AttachmentInfo {
+func attachmentInfo(a *discord.Attachment) AttachmentInfo {
 	info := AttachmentInfo{Size: a.Size, Filename: a.Filename, Placeholder: a.Placeholder}
 	if a.ContentType != nil {
 		info.ContentType = *a.ContentType
@@ -120,7 +120,8 @@ func (s *Service) author(c *bot.Client, guildID snowflake.ID, m discord.Message)
 
 func attachmentsOf(m discord.Message) []store.Attachment {
 	out := make([]store.Attachment, len(m.Attachments))
-	for i, a := range m.Attachments {
+	for i := range m.Attachments {
+		a := &m.Attachments[i]
 		out[i] = store.Attachment{ID: a.ID, Filename: a.Filename, URL: a.URL, Size: a.Size}
 	}
 	return out
@@ -135,27 +136,11 @@ func (s *Service) honeypot(ctx context.Context, c *bot.Client, m discord.Message
 	log := s.log.With(slog.Uint64("user", uint64(m.Author.ID)), slog.String("action", string(act)), slog.Bool("shadow", s.cfg.Shadow))
 
 	if !s.cfg.Shadow {
-		err := c.Rest.AddBan(s.cfg.GuildID, m.Author.ID, s.cfg.HoneypotDeleteSpan, rest.WithReason(reason), rest.WithCtx(ctx))
-		if err == nil && act == ActionSoftban {
-			err = c.Rest.DeleteBan(s.cfg.GuildID, m.Author.ID, rest.WithReason("Honeypot softban: lift ban"), rest.WithCtx(ctx))
-		}
-		if err != nil {
-			hit.Error = err.Error()
-			log.Error("honeypot action failed", slog.Any("err", err))
-		} else {
-			caseID, _, cerr := s.store.CreateCase(ctx, store.Case{
-				GuildID: s.cfg.GuildID, Action: string(act), TargetID: m.Author.ID, ModeratorID: c.ID(),
-				Reason: reason, Source: "antispam", Extra: map[string]any{"honeypot_message_id": m.ID.String()},
-			})
-			if cerr != nil {
-				log.Error("create case", slog.Any("err", cerr))
-			}
-			hit.CaseID = caseID
-		}
+		hit.CaseID, hit.Error = s.honeypotAct(ctx, c, m, act, reason, log)
 	}
-	log.Info("honeypot hit", slog.String("content", m.Content))
+	log.InfoContext(ctx, "honeypot hit", slog.String("content", m.Content))
 	if err := s.store.RecordHoneypotHit(ctx, hit); err != nil {
-		log.Error("record honeypot hit", slog.Any("err", err))
+		log.ErrorContext(ctx, "record honeypot hit", slog.Any("err", err))
 	}
 
 	title := map[Action]string{ActionBan: "Honeypot: banned", ActionSoftban: "Honeypot: softbanned"}[act]
@@ -174,8 +159,8 @@ func (s *Service) honeypot(ctx context.Context, c *bot.Client, m discord.Message
 		WithTimestamp(time.Now())
 	if len(m.Attachments) > 0 {
 		var b strings.Builder
-		for _, a := range m.Attachments {
-			fmt.Fprintf(&b, "%s %s\n", a.Filename, a.URL)
+		for i := range m.Attachments {
+			fmt.Fprintf(&b, "%s %s\n", m.Attachments[i].Filename, m.Attachments[i].URL)
 		}
 		e = e.AddField("Attachments", modlog.Truncate(b.String(), 1024), false)
 	}
@@ -183,6 +168,29 @@ func (s *Service) honeypot(ctx context.Context, c *bot.Client, m discord.Message
 		e = e.AddField("Error", modlog.Truncate(hit.Error, 1024), false)
 	}
 	s.alert(c, e, "")
+}
+
+// honeypotAct bans (or softbans) the author and opens a case. It returns the case ID (0 if
+// none was created) and the text of the error that stopped the action ("" on success).
+func (s *Service) honeypotAct(ctx context.Context, c *bot.Client, m discord.Message, act Action, reason string,
+	log *slog.Logger,
+) (caseID int64, errText string) {
+	err := c.Rest.AddBan(s.cfg.GuildID, m.Author.ID, s.cfg.HoneypotDeleteSpan, rest.WithReason(reason), rest.WithCtx(ctx))
+	if err == nil && act == ActionSoftban {
+		err = c.Rest.DeleteBan(s.cfg.GuildID, m.Author.ID, rest.WithReason("Honeypot softban: lift ban"), rest.WithCtx(ctx))
+	}
+	if err != nil {
+		log.ErrorContext(ctx, "honeypot action failed", slog.Any("err", err))
+		return 0, err.Error()
+	}
+	caseID, _, err = s.store.CreateCase(ctx, store.Case{
+		GuildID: s.cfg.GuildID, Action: string(act), TargetID: m.Author.ID, ModeratorID: c.ID(),
+		Reason: reason, Source: "antispam", Extra: map[string]any{"honeypot_message_id": m.ID.String()},
+	})
+	if err != nil {
+		log.ErrorContext(ctx, "create case", slog.Any("err", err))
+	}
+	return caseID, ""
 }
 
 func (s *Service) duplicates(ctx context.Context, c *bot.Client, m discord.Message, v Verdict) {
@@ -200,7 +208,7 @@ func (s *Service) duplicates(ctx context.Context, c *bot.Client, m discord.Messa
 			GuildID: s.cfg.GuildID, Action: "timeout", TargetID: m.Author.ID, ModeratorID: c.ID(),
 			Reason: reason, Source: "antispam", ExpiresAt: &until,
 		}); err != nil {
-			log.Error("create case", slog.Any("err", err))
+			log.ErrorContext(ctx, "create case", slog.Any("err", err))
 		}
 		for _, ref := range v.Messages {
 			if err := c.Rest.DeleteMessage(ref.ChannelID, ref.MessageID, rest.WithReason(reason), rest.WithCtx(ctx)); err != nil {
@@ -208,7 +216,7 @@ func (s *Service) duplicates(ctx context.Context, c *bot.Client, m discord.Messa
 			}
 		}
 	}
-	log.Info("duplicate spam", slog.String("key", v.Key), slog.Any("errors", errs))
+	log.InfoContext(ctx, "duplicate spam", slog.String("key", v.Key), slog.Any("errors", errs))
 
 	title := "Anti-spam: cross-channel duplicates, timed out"
 	color := modlog.ColorOrange

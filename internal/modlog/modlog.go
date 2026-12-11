@@ -50,18 +50,20 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Service {
 	return &Service{cfg: cfg, store: st, log: log.With(slog.String("module", "modlog"))}
 }
 
-// NoMentions keeps log posts from pinging anyone.
-var NoMentions = &discord.AllowedMentions{}
-
-// Post sends a log message to channelID; a zero channel is a no-op.
+// Post sends a log message to channelID; a zero channel is a no-op. Unless mc sets
+// AllowedMentions, the post pings nobody.
 func Post(r rest.Rest, channelID snowflake.ID, mc discord.MessageCreate) (*discord.Message, error) {
 	if channelID == 0 {
-		return nil, nil
+		return nil, nil //nolint:nilnil // a zero channel means this log is off; callers ignore the message
 	}
 	if mc.AllowedMentions == nil {
-		mc.AllowedMentions = NoMentions
+		mc.AllowedMentions = &discord.AllowedMentions{}
 	}
-	return r.CreateMessage(channelID, mc)
+	msg, err := r.CreateMessage(channelID, mc)
+	if err != nil {
+		return nil, fmt.Errorf("post to channel %d: %w", channelID, err)
+	}
+	return msg, nil
 }
 
 func (s *Service) post(c *bot.Client, channelID snowflake.ID, embeds ...discord.Embed) {
@@ -79,49 +81,62 @@ func (s *Service) messageLogged(channelID snowflake.ID) bool {
 	return !slices.Contains(s.cfg.Channels.all(), channelID) && !slices.Contains(s.cfg.IgnoredChannels, channelID)
 }
 
+// eventGuild returns the guild of the events the service handles, and false for others.
+func eventGuild(ev bot.Event) (snowflake.ID, bool) {
+	switch e := ev.(type) {
+	case *events.GuildMessageCreate:
+		return e.GuildID, true
+	case *events.GuildMessageUpdate:
+		return e.GuildID, true
+	case *events.GuildMessageDelete:
+		return e.GuildID, true
+	case *gwext.GuildMessageDeleteBulk:
+		return e.GuildID, true
+	case *events.GuildMemberJoin:
+		return e.GuildID, true
+	case *events.GuildMemberLeave:
+		return e.GuildID, true
+	case *events.GuildMemberUpdate:
+		return e.GuildID, true
+	case *events.GuildAuditLogEntryCreate:
+		return e.GuildID, true
+	default:
+		return 0, false
+	}
+}
+
 // OnEvent implements bot.EventListener.
 func (s *Service) OnEvent(ev bot.Event) {
+	if g, ok := eventGuild(ev); !ok || g != s.cfg.GuildID {
+		return
+	}
+	// disgo hands listeners no context; each event gets its own bounded one.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	switch e := ev.(type) {
 	case *events.GuildMessageCreate:
-		if e.GuildID == s.cfg.GuildID {
-			s.cache(ctx, e.Message, e.GuildID)
-		}
+		s.cache(ctx, &e.Message, e.GuildID)
 	case *events.GuildMessageUpdate:
-		if e.GuildID == s.cfg.GuildID {
-			s.onEdit(ctx, e)
-		}
+		s.onEdit(ctx, e)
 	case *events.GuildMessageDelete:
-		if e.GuildID == s.cfg.GuildID {
-			s.onDelete(ctx, e)
-		}
+		s.onDelete(ctx, e)
 	case *gwext.GuildMessageDeleteBulk:
-		if e.GuildID == s.cfg.GuildID {
-			s.onBulkDelete(ctx, e)
-		}
+		s.onBulkDelete(ctx, e)
 	case *events.GuildMemberJoin:
-		if e.GuildID == s.cfg.GuildID {
-			s.post(e.Client(), s.cfg.Channels.Members, JoinEmbed(e.Member.User, time.Now()))
-		}
+		s.post(e.Client(), s.cfg.Channels.Members, JoinEmbed(e.Member.User, time.Now()))
 	case *events.GuildMemberLeave:
-		if e.GuildID == s.cfg.GuildID {
-			s.post(e.Client(), s.cfg.Channels.Members, LeaveEmbed(e.User, e.Member, time.Now()))
-		}
+		s.post(e.Client(), s.cfg.Channels.Members, LeaveEmbed(e.User, e.Member, time.Now()))
 	case *events.GuildMemberUpdate:
-		if e.GuildID == s.cfg.GuildID {
-			s.post(e.Client(), s.cfg.Channels.MemberUpdates, MemberUpdateEmbeds(e.OldMember, e.Member)...)
-		}
+		s.post(e.Client(), s.cfg.Channels.MemberUpdates, MemberUpdateEmbeds(e.OldMember, e.Member)...)
 	case *events.GuildAuditLogEntryCreate:
-		if e.GuildID == s.cfg.GuildID {
-			s.onAudit(e)
-		}
+		s.onAudit(e)
 	}
 }
 
-func toCached(m discord.Message, guildID snowflake.ID) store.CachedMessage {
+func toCached(m *discord.Message, guildID snowflake.ID) store.CachedMessage {
 	atts := make([]store.Attachment, len(m.Attachments))
-	for i, a := range m.Attachments {
+	for i := range m.Attachments {
+		a := &m.Attachments[i]
 		ct := ""
 		if a.ContentType != nil {
 			ct = *a.ContentType
@@ -146,19 +161,19 @@ func toCached(m discord.Message, guildID snowflake.ID) store.CachedMessage {
 	}
 }
 
-func (s *Service) cache(ctx context.Context, m discord.Message, guildID snowflake.ID) {
+func (s *Service) cache(ctx context.Context, m *discord.Message, guildID snowflake.ID) {
 	if err := s.store.UpsertMessage(ctx, toCached(m, guildID)); err != nil {
-		s.log.Error("cache message", slog.Uint64("message", uint64(m.ID)), slog.Any("err", err))
+		s.log.ErrorContext(ctx, "cache message", slog.Uint64("message", uint64(m.ID)), slog.Any("err", err))
 	}
 }
 
 func (s *Service) onEdit(ctx context.Context, e *events.GuildMessageUpdate) {
-	now := toCached(e.Message, e.GuildID)
+	now := toCached(&e.Message, e.GuildID)
 	old, ok, err := s.store.GetMessage(ctx, e.MessageID)
 	if err != nil {
-		s.log.Error("read cached message", slog.Any("err", err))
+		s.log.ErrorContext(ctx, "read cached message", slog.Any("err", err))
 	}
-	s.cache(ctx, e.Message, e.GuildID)
+	s.cache(ctx, &e.Message, e.GuildID)
 	if e.Message.Author.ID == e.Client().ID() || !s.messageLogged(e.ChannelID) {
 		return
 	}
@@ -177,7 +192,7 @@ func (s *Service) onEdit(ctx context.Context, e *events.GuildMessageUpdate) {
 func (s *Service) onDelete(ctx context.Context, e *events.GuildMessageDelete) {
 	m, ok, err := s.store.GetMessage(ctx, e.MessageID)
 	if err != nil {
-		s.log.Error("read cached message", slog.Any("err", err))
+		s.log.ErrorContext(ctx, "read cached message", slog.Any("err", err))
 	}
 	if !s.messageLogged(e.ChannelID) || (ok && m.AuthorID == e.Client().ID()) {
 		return
@@ -195,10 +210,10 @@ func (s *Service) onBulkDelete(ctx context.Context, e *gwext.GuildMessageDeleteB
 	}
 	cached, err := s.store.GetMessages(ctx, e.MessageIDs)
 	if err != nil {
-		s.log.Error("read cached messages", slog.Any("err", err))
+		s.log.ErrorContext(ctx, "read cached messages", slog.Any("err", err))
 	}
 	if _, err := Post(e.Client().Rest, s.cfg.Channels.Messages, BulkDeleteMessage(e.ChannelID, e.MessageIDs, cached)); err != nil {
-		s.log.Error("post bulk delete log", slog.Any("err", err))
+		s.log.ErrorContext(ctx, "post bulk delete log", slog.Any("err", err))
 	}
 }
 
@@ -220,12 +235,12 @@ func (s *Service) RunPurge(ctx context.Context, interval time.Duration) {
 		n, err := s.store.PurgeMessages(ctx, time.Now().Add(-s.cfg.CacheTTL))
 		if err != nil {
 			if ctx.Err() == nil {
-				s.log.Error("purge message cache", slog.Any("err", err))
+				s.log.ErrorContext(ctx, "purge message cache", slog.Any("err", err))
 			}
 			return
 		}
 		if n > 0 {
-			s.log.Info("purged message cache", slog.Int64("rows", n))
+			s.log.InfoContext(ctx, "purged message cache", slog.Int64("rows", n))
 		}
 	}
 	purge()

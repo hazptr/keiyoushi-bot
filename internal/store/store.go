@@ -52,7 +52,7 @@ func (s *Store) Migrate(ctx context.Context, log *slog.Logger) error {
 	defer db.Close()
 	fsys, err := fs.Sub(migrations, "migrations")
 	if err != nil {
-		return err
+		return fmt.Errorf("migrations dir: %w", err)
 	}
 	p, err := goose.NewProvider(goose.DialectPostgres, db, fsys)
 	if err != nil {
@@ -63,13 +63,13 @@ func (s *Store) Migrate(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	for _, r := range results {
-		log.Info("applied migration", slog.String("file", r.Source.Path), slog.Duration("took", r.Duration))
+		log.InfoContext(ctx, "applied migration", slog.String("file", r.Source.Path), slog.Duration("took", r.Duration))
 	}
 	v, err := p.GetDBVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("schema version: %w", err)
 	}
-	log.Info("schema ready", slog.Int64("version", v))
+	log.InfoContext(ctx, "schema ready", slog.Int64("version", v))
 	return nil
 }
 

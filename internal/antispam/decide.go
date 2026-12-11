@@ -16,6 +16,7 @@ import (
 // Action is what anti-spam does to a member.
 type Action string
 
+// Actions anti-spam can take; ActionNone means it takes none.
 const (
 	ActionNone    Action = ""
 	ActionBan     Action = "ban"
@@ -30,8 +31,9 @@ func ParseHoneypotAction(s string) (Action, error) {
 		return ActionBan, nil
 	case ActionSoftban:
 		return ActionSoftban, nil
+	default:
+		return ActionNone, fmt.Errorf("honeypot action %q: want ban or softban", s)
 	}
-	return ActionNone, fmt.Errorf("honeypot action %q: want ban or softban", s)
 }
 
 // Author describes who sent a message, as far as anti-spam cares.
@@ -187,13 +189,7 @@ func (d *Detector) Observe(p Post) Verdict {
 
 	cutoff := p.At.Add(-d.cfg.Window)
 	if p.At.Sub(d.lastSweep) > d.cfg.Window {
-		for uid, posts := range d.recent {
-			if posts = prune(posts, cutoff); len(posts) == 0 {
-				delete(d.recent, uid)
-			} else {
-				d.recent[uid] = posts
-			}
-		}
+		d.sweep(cutoff)
 		d.lastSweep = p.At
 	}
 
@@ -201,28 +197,45 @@ func (d *Detector) Observe(p Post) Verdict {
 	d.recent[p.UserID] = posts
 
 	for _, key := range p.Keys {
-		var (
-			channels []snowflake.ID
-			msgs     []MessageRef
-		)
-		for _, q := range posts {
-			if !slices.Contains(q.Keys, key) {
-				continue
-			}
-			if !slices.Contains(channels, q.ChannelID) {
-				channels = append(channels, q.ChannelID)
-			}
-			ref := MessageRef{ChannelID: q.ChannelID, MessageID: q.MessageID}
-			if !slices.Contains(msgs, ref) {
-				msgs = append(msgs, ref)
-			}
-		}
-		if len(channels) >= d.cfg.Channels {
+		if channels, msgs := copiesOf(posts, key); len(channels) >= d.cfg.Channels {
 			delete(d.recent, p.UserID)
 			return Verdict{Triggered: true, Key: key, Channels: channels, Messages: msgs}
 		}
 	}
 	return Verdict{}
+}
+
+// sweep drops every user's posts older than cutoff, and users left with none.
+func (d *Detector) sweep(cutoff time.Time) {
+	for uid, posts := range d.recent {
+		if posts = prune(posts, cutoff); len(posts) == 0 {
+			delete(d.recent, uid)
+		} else {
+			d.recent[uid] = posts
+		}
+	}
+}
+
+// copiesOf returns the distinct channels and messages among posts that carry key, in order.
+func copiesOf(posts []Post, key string) ([]snowflake.ID, []MessageRef) {
+	var (
+		channels []snowflake.ID
+		msgs     []MessageRef
+	)
+	for i := range posts {
+		q := &posts[i]
+		if !slices.Contains(q.Keys, key) {
+			continue
+		}
+		if !slices.Contains(channels, q.ChannelID) {
+			channels = append(channels, q.ChannelID)
+		}
+		ref := MessageRef{ChannelID: q.ChannelID, MessageID: q.MessageID}
+		if !slices.Contains(msgs, ref) {
+			msgs = append(msgs, ref)
+		}
+	}
+	return channels, msgs
 }
 
 // prune drops posts older than cutoff. Events may arrive slightly out of order, so it filters

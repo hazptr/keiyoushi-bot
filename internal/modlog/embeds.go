@@ -45,7 +45,7 @@ func Quote(s string, limit int) string {
 	if s == "" {
 		return "*(no text)*"
 	}
-	s = strings.ReplaceAll(s, "```", "`​``")
+	s = strings.ReplaceAll(s, "```", "`\u200b``")
 	return "```\n" + Truncate(s, limit-8) + "\n```"
 }
 
@@ -128,8 +128,8 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []stor
 			len(ids), channelID, len(cached))).
 		WithTimestamp(time.Now())
 	authors := map[snowflake.ID]int{}
-	for _, m := range cached {
-		authors[m.AuthorID]++
+	for i := range cached {
+		authors[cached[i].AuthorID]++
 	}
 	if len(authors) > 0 {
 		ids := make([]snowflake.ID, 0, len(authors))
@@ -146,7 +146,8 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []stor
 	mc := discord.NewMessageCreate().WithEmbeds(e)
 	if len(cached) > 0 {
 		mc.Files = []*discord.File{discord.NewFile(
-			fmt.Sprintf("bulk-delete-%d.txt", channelID), "", strings.NewReader(Transcript(cached)))}
+			fmt.Sprintf("bulk-delete-%d.txt", channelID), "", strings.NewReader(Transcript(cached)),
+		)}
 	}
 	return mc
 }
@@ -154,7 +155,8 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []stor
 // Transcript renders cached messages as plain text, one block per message.
 func Transcript(msgs []store.CachedMessage) string {
 	var b strings.Builder
-	for _, m := range msgs {
+	for i := range msgs {
+		m := &msgs[i]
 		fmt.Fprintf(&b, "[%s] %s (%d): %s\n", m.CreatedAt.UTC().Format(time.DateTime), m.AuthorTag, m.AuthorID, m.Content)
 		for _, a := range m.Attachments {
 			fmt.Fprintf(&b, "    attachment: %s %s\n", a.Filename, a.URL)
@@ -302,29 +304,38 @@ func ParseAuditEntry(e discord.AuditLogEntry) (ModAction, bool) {
 	case discord.AuditLogEventMemberKick:
 		a.Kind = "kick"
 	case discord.AuditLogEventMemberUpdate:
-		for _, c := range e.Changes {
-			if c.Key != discord.AuditLogChangeKeyCommunicationDisabledUntil {
-				continue
-			}
-			var until *time.Time
-			if len(c.NewValue) > 0 && string(c.NewValue) != "null" {
-				var t time.Time
-				if err := c.UnmarshalNewValue(&t); err == nil {
-					until = &t
-				}
-			}
-			if until != nil && until.After(e.ID.Time()) {
-				a.Kind, a.Until = "timeout", until
-			} else {
-				a.Kind = "untimeout"
-			}
-			return a, true
+		kind, until, ok := timeoutChange(e)
+		if !ok {
+			return ModAction{}, false
 		}
-		return ModAction{}, false
+		a.Kind, a.Until = kind, until
+		return a, true
 	default:
 		return ModAction{}, false
 	}
 	return a, true
+}
+
+// timeoutChange reads a member update entry's timeout change: "timeout" with its end when
+// the new value lies after the entry was made, otherwise "untimeout". ok is false when the
+// entry doesn't change the timeout.
+func timeoutChange(e discord.AuditLogEntry) (kind string, until *time.Time, ok bool) {
+	for _, c := range e.Changes {
+		if c.Key != discord.AuditLogChangeKeyCommunicationDisabledUntil {
+			continue
+		}
+		if len(c.NewValue) > 0 && string(c.NewValue) != "null" {
+			var t time.Time
+			if err := c.UnmarshalNewValue(&t); err == nil {
+				until = &t
+			}
+		}
+		if until != nil && until.After(e.ID.Time()) {
+			return "timeout", until, true
+		}
+		return "untimeout", nil, true
+	}
+	return "", nil, false
 }
 
 // ModActionEmbed logs a moderation action. targetName may be empty.

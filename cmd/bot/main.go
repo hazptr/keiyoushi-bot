@@ -39,7 +39,10 @@ var version = "dev"
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("fatal", slog.Any("err", err))
+		// run installs the configured logger as the default; before that (bad config) this is
+		// Go's built-in one. Either way the default is the right place for the last line.
+		slog.Error("fatal", slog.Any("err", err)) //nolint:sloglint // see above
+
 		os.Exit(1)
 	}
 }
@@ -64,8 +67,8 @@ func run() error {
 		return err
 	}
 	defer st.Close()
-	if err := st.Migrate(ctx, log); err != nil {
-		return err
+	if migErr := st.Migrate(ctx, log); migErr != nil {
+		return migErr
 	}
 
 	ml := modlog.New(modlog.Config{
@@ -92,21 +95,9 @@ func run() error {
 	router := handler.New()
 	router.SlashCommand("/status", statusCommand(cfg, st, started))
 
-	client, err := disgo.New(cfg.Token,
-		bot.WithLogger(log),
-		bot.WithGatewayConfigOpts(gateway.WithIntents(intents)),
-		// Members are chunked so leave and nick/role logs have the old state. Messages use
-		// our own Postgres cache instead of disgo's.
-		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers)),
-		bot.WithMemberChunkingFilter(bot.MemberChunkingFilterIncludeGuildIDs(cfg.GuildID)),
-		bot.WithEventManagerConfigOpts(
-			bot.WithGatewayHandlers(gwext.Handlers()),
-			bot.WithAsyncEventsEnabled(),
-		),
-		bot.WithEventListeners(router, ml, as),
-	)
+	client, err := newClient(cfg, log, router, ml, as)
 	if err != nil {
-		return fmt.Errorf("build client: %w", err)
+		return err
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -115,7 +106,7 @@ func run() error {
 		log.Info("disconnected")
 	}()
 
-	if err := handler.SyncCommands(client, commands, []snowflake.ID{cfg.GuildID}); err != nil {
+	if err := handler.SyncCommands(client, commands(), []snowflake.ID{cfg.GuildID}); err != nil {
 		return fmt.Errorf("register commands: %w", err)
 	}
 	if err := client.OpenGateway(ctx); err != nil {
@@ -130,6 +121,27 @@ func run() error {
 	return nil
 }
 
+// newClient builds the disgo client with our intents, caches and gateway handlers.
+func newClient(cfg Config, log *slog.Logger, listeners ...bot.EventListener) (*bot.Client, error) {
+	client, err := disgo.New(cfg.Token,
+		bot.WithLogger(log),
+		bot.WithGatewayConfigOpts(gateway.WithIntents(intents)),
+		// Members are chunked so leave and nick/role logs have the old state. Messages use
+		// our own Postgres cache instead of disgo's.
+		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers)),
+		bot.WithMemberChunkingFilter(bot.MemberChunkingFilterIncludeGuildIDs(cfg.GuildID)),
+		bot.WithEventManagerConfigOpts(
+			bot.WithGatewayHandlers(gwext.Handlers()),
+			bot.WithAsyncEventsEnabled(),
+		),
+		bot.WithEventListeners(listeners...),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("build client: %w", err)
+	}
+	return client, nil
+}
+
 func newLogger(cfg Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	if cfg.LogFormat == "text" {
@@ -138,15 +150,18 @@ func newLogger(cfg Config) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
 }
 
-var staffPerms = discord.PermissionManageMessages
+const staffPerms = discord.PermissionManageMessages
 
-var commands = []discord.ApplicationCommandCreate{
-	discord.SlashCommandCreate{
-		Name:                     "status",
-		Description:              "Show the bot's status",
-		DefaultMemberPermissions: omit.NewPtr(staffPerms),
-		Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
-	},
+// commands are the slash commands registered for the guild.
+func commands() []discord.ApplicationCommandCreate {
+	return []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{
+			Name:                     "status",
+			Description:              "Show the bot's status",
+			DefaultMemberPermissions: omit.NewPtr(staffPerms),
+			Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
+		},
+	}
 }
 
 func statusCommand(cfg Config, st *store.Store, started time.Time) handler.SlashCommandHandler {

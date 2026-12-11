@@ -21,6 +21,7 @@ func base() map[string]string {
 }
 
 func TestLoadConfigDefaults(t *testing.T) {
+	t.Parallel()
 	c, err := LoadConfig(env(base()))
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +38,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigLogChannelFallback(t *testing.T) {
+	t.Parallel()
 	m := base()
 	m["LOG_CHANNEL_ID"] = "1"
 	m["LOG_CHANNEL_MOD"] = "2"
@@ -55,6 +57,7 @@ func TestLoadConfigLogChannelFallback(t *testing.T) {
 }
 
 func TestLoadConfigErrors(t *testing.T) {
+	t.Parallel()
 	m := base()
 	delete(m, "DISCORD_TOKEN")
 	m["GUILD_ID"] = "abc"

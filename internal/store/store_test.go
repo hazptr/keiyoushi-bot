@@ -1,105 +1,354 @@
-package store
+package store_test
 
 import (
-	"context"
 	"log/slog"
-	"os"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/hazptr/keiyoushi-bot/internal/store"
+	"github.com/hazptr/keiyoushi-bot/internal/testdb"
 )
 
-// Runs against a scratch database when KBOT_TEST_DATABASE_URL is set, e.g.
-// docker run --rm -d -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=test postgres:17
-// KBOT_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disable go test ./internal/store
-func testStore(t *testing.T) *Store {
-	url := os.Getenv("KBOT_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("KBOT_TEST_DATABASE_URL not set")
+// ts returns a timestamp Postgres round-trips exactly (microsecond precision, UTC).
+func ts(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
+
+func TestMigrateIsIdempotent(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	if err := st.Migrate(ctx, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("second migrate: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	s, err := Open(ctx, url)
+	for _, table := range []string{
+		"guild_config", "case_counters", "cases", "scheduled_actions", "tags", "tag_aliases",
+		"autoresponses", "stickies", "xp", "level_roles", "message_cache", "honeypot_hits",
+	} {
+		var n int
+		if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+			t.Errorf("table %s: %v", table, err)
+		}
+	}
+}
+
+func TestUpsertMessage(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	created := ts(time.Now().Add(-time.Minute))
+	m := store.CachedMessage{
+		MessageID: snowflake.New(created), GuildID: 1, ChannelID: 2, AuthorID: 3, AuthorTag: "before", AuthorBot: true,
+		Content: "hello", CreatedAt: created,
+		Attachments: []store.Attachment{{
+			ID: 9, Filename: "a.png", URL: "https://cdn/a.png", ProxyURL: "https://media/a.png",
+			Size: 10, ContentType: "image/png",
+		}},
+	}
+	if err := st.UpsertMessage(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.GetMessage(ctx, m.MessageID)
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if got.GuildID != 1 || got.ChannelID != 2 || got.AuthorID != 3 || got.AuthorTag != "before" || !got.AuthorBot ||
+		got.Content != "hello" || !got.CreatedAt.Equal(created) || got.EditedAt != nil {
+		t.Errorf("first insert read back as %+v", got)
+	}
+	if !slices.Equal(got.Attachments, m.Attachments) {
+		t.Errorf("attachments = %+v, want %+v", got.Attachments, m.Attachments)
+	}
+
+	// An edit replaces content, attachments, edited_at and author_tag, and nothing else.
+	edited := ts(time.Now())
+	upd := m
+	upd.ChannelID, upd.AuthorID, upd.AuthorBot, upd.CreatedAt = 20, 30, false, edited
+	upd.AuthorTag, upd.Content, upd.Attachments, upd.EditedAt = "after", "edited", nil, &edited
+	if err = st.UpsertMessage(ctx, upd); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = st.GetMessage(ctx, m.MessageID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(s.Close)
-	if err := s.Migrate(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
+	if got.Content != "edited" || got.AuthorTag != "after" || got.EditedAt == nil || !got.EditedAt.Equal(edited) {
+		t.Errorf("updated fields: %+v", got)
 	}
-	// Idempotent.
-	if err := s.Migrate(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
+	if got.ChannelID != 2 || got.AuthorID != 3 || !got.AuthorBot || !got.CreatedAt.Equal(created) {
+		t.Errorf("fields that must not change on edit: %+v", got)
 	}
-	return s
+	if got.Attachments == nil || len(got.Attachments) != 0 {
+		t.Errorf("nil attachments should read back as an empty list, got %#v", got.Attachments)
+	}
 }
 
-func TestMessageCache(t *testing.T) {
-	s := testStore(t)
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	id := snowflake.New(now)
-	m := CachedMessage{
-		MessageID: id, GuildID: 1, ChannelID: 2, AuthorID: 3, AuthorTag: "u", Content: "hello",
-		Attachments: []Attachment{{ID: 9, Filename: "a.png", URL: "https://cdn/a.png", Size: 10}},
-		CreatedAt:   now,
-	}
-	if err := s.UpsertMessage(ctx, m); err != nil {
-		t.Fatal(err)
-	}
-	m.Content = "edited"
-	m.EditedAt = &now
-	if err := s.UpsertMessage(ctx, m); err != nil {
-		t.Fatal(err)
-	}
-	got, ok, err := s.GetMessage(ctx, id)
-	if err != nil || !ok || got.Content != "edited" || len(got.Attachments) != 1 || got.Attachments[0].ID != 9 || got.EditedAt == nil {
-		t.Fatalf("got %+v ok=%v err=%v", got, ok, err)
-	}
-	if _, ok, err := s.GetMessage(ctx, id+1); ok || err != nil {
+func TestGetMessageMissing(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	if _, ok, err := st.GetMessage(t.Context(), 12345); ok || err != nil {
 		t.Fatalf("missing message: ok=%v err=%v", ok, err)
 	}
-	old := m
-	old.MessageID = snowflake.New(now.Add(-8 * 24 * time.Hour))
-	old.CreatedAt = now.Add(-8 * 24 * time.Hour)
-	if err := s.UpsertMessage(ctx, old); err != nil {
-		t.Fatal(err)
-	}
-	many, err := s.GetMessages(ctx, []snowflake.ID{id, old.MessageID, 12345})
-	if err != nil || len(many) != 2 || many[0].MessageID != old.MessageID {
-		t.Fatalf("many = %+v err=%v", many, err)
-	}
-	n, err := s.PurgeMessages(ctx, now.Add(-7*24*time.Hour))
-	if err != nil || n < 1 {
-		t.Fatalf("purge n=%d err=%v", n, err)
-	}
-	if _, ok, _ := s.GetMessage(ctx, old.MessageID); ok {
-		t.Fatal("old message survived the purge")
-	}
 }
 
-func TestCasesAndHoneypot(t *testing.T) {
-	s := testStore(t)
-	ctx := context.Background()
-	guild := snowflake.New(time.Now())
-	id1, n1, err := s.CreateCase(ctx, Case{GuildID: guild, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "antispam"})
+func TestGetMessages(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	base := ts(time.Now().Add(-time.Hour))
+	var ids []snowflake.ID
+	// Insert newest first, so ordering comes from the query, not insertion order.
+	for i := 3; i >= 1; i-- {
+		at := base.Add(time.Duration(i) * time.Second)
+		id := snowflake.New(at)
+		ids = append(ids, id)
+		if err := st.UpsertMessage(ctx, store.CachedMessage{MessageID: id, GuildID: 1, ChannelID: 2, AuthorID: 3, CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.GetMessages(ctx, append(slices.Clone(ids), 999))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, n2, err := s.CreateCase(ctx, Case{GuildID: guild, Action: "timeout", TargetID: 5, ModeratorID: 6, Reason: "x"})
-	if err != nil || n1 != 1 || n2 != 2 {
-		t.Fatalf("numbers %d %d err=%v", n1, n2, err)
+	if len(got) != 3 {
+		t.Fatalf("got %d messages, want 3 (the unknown id is skipped)", len(got))
 	}
-	if err := s.SetCaseLogMessage(ctx, id1, 7, 8); err != nil {
+	for i := 1; i < len(got); i++ {
+		if got[i-1].MessageID >= got[i].MessageID {
+			t.Errorf("not oldest first: %d before %d", got[i-1].MessageID, got[i].MessageID)
+		}
+	}
+	for _, in := range [][]snowflake.ID{nil, {}, {999}} {
+		got, err := st.GetMessages(ctx, in)
+		if err != nil || len(got) != 0 {
+			t.Errorf("GetMessages(%v) = %v, %v; want nothing", in, got, err)
+		}
+	}
+}
+
+func TestPurgeMessages(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	cutoff := ts(time.Now().Add(-7 * 24 * time.Hour))
+	at := map[string]time.Time{
+		"older":     cutoff.Add(-time.Hour),
+		"justolder": cutoff.Add(-time.Microsecond),
+		"atcutoff":  cutoff,
+		"newer":     cutoff.Add(time.Hour),
+	}
+	ids := map[string]snowflake.ID{}
+	i := 0
+	for name, created := range at {
+		i++
+		ids[name] = snowflake.ID(1000 + i)
+		if err := st.UpsertMessage(ctx, store.CachedMessage{
+			MessageID: ids[name], GuildID: 1, ChannelID: 2, AuthorID: 3,
+			CreatedAt: created,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := st.PurgeMessages(ctx, cutoff)
+	if err != nil || n != 2 {
+		t.Fatalf("purge: n=%d err=%v, want 2", n, err)
+	}
+	for name, want := range map[string]bool{"older": false, "justolder": false, "atcutoff": true, "newer": true} {
+		if _, ok, err := st.GetMessage(ctx, ids[name]); err != nil || ok != want {
+			t.Errorf("%s: kept=%v err=%v, want kept=%v", name, ok, err, want)
+		}
+	}
+	if n, err := st.PurgeMessages(ctx, cutoff); err != nil || n != 0 {
+		t.Errorf("second purge: n=%d err=%v, want 0", n, err)
+	}
+}
+
+type caseRow struct {
+	number                 int
+	action, source         string
+	target, moderator      int64
+	reason                 *string
+	expires                *time.Time
+	logChannel, logMessage *int64
+	active                 bool
+	extra                  map[string]any
+}
+
+func readCase(t *testing.T, st *store.Store, id int64) caseRow {
+	t.Helper()
+	var r caseRow
+	err := st.Pool.QueryRow(t.Context(), `
+		SELECT number, action, source, target_id, moderator_id, reason, expires_at, log_channel_id, log_message_id, active, extra
+		FROM cases WHERE id = $1`, id).
+		Scan(&r.number, &r.action, &r.source, &r.target, &r.moderator, &r.reason, &r.expires, &r.logChannel, &r.logMessage,
+			&r.active, &r.extra)
+	if err != nil {
+		t.Fatalf("read case %d: %v", id, err)
+	}
+	return r
+}
+
+func TestCreateCase(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	expires := ts(time.Now().Add(time.Hour))
+
+	id, n, err := st.CreateCase(ctx, store.Case{
+		GuildID: 1, Action: "timeout", TargetID: 5, ModeratorID: 6,
+		Reason: "spam", Source: "antispam", ExpiresAt: &expires, Extra: map[string]any{"k": "v"},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("first case: n=%d err=%v", n, err)
+	}
+	r := readCase(t, st, id)
+	if r.number != 1 || r.action != "timeout" || r.source != "antispam" || r.target != 5 || r.moderator != 6 ||
+		r.reason == nil || *r.reason != "spam" || r.expires == nil || !r.expires.Equal(expires) || !r.active ||
+		r.extra["k"] != "v" || r.logChannel != nil || r.logMessage != nil {
+		t.Errorf("case read back as %+v", r)
+	}
+
+	// Defaults: source "bot", empty reason stored as NULL, extra {}.
+	id2, n2, err := st.CreateCase(ctx, store.Case{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6})
+	if err != nil || n2 != 2 {
+		t.Fatalf("second case: n=%d err=%v", n2, err)
+	}
+	r = readCase(t, st, id2)
+	if r.source != "bot" || r.reason != nil || r.expires != nil || len(r.extra) != 0 {
+		t.Errorf("defaults: %+v", r)
+	}
+
+	// Numbers are per guild.
+	if _, n, err := st.CreateCase(ctx, store.Case{GuildID: 2, Action: "ban", TargetID: 5, ModeratorID: 6}); err != nil || n != 1 {
+		t.Errorf("other guild: n=%d err=%v, want 1", n, err)
+	}
+}
+
+func TestCreateCaseRejectedLeavesNoGap(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	for _, bad := range []store.Case{
+		{GuildID: 1, Action: "explode", TargetID: 5, ModeratorID: 6},
+		{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "nowhere"},
+	} {
+		if _, _, err := st.CreateCase(ctx, bad); err == nil {
+			t.Errorf("%+v: want a check constraint error", bad)
+		}
+	}
+	// The counter increment rolled back with the failed insert.
+	if _, n, err := st.CreateCase(ctx, store.Case{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6}); err != nil || n != 1 {
+		t.Errorf("after rejected cases: n=%d err=%v, want 1", n, err)
+	}
+}
+
+func TestCreateCaseConcurrentNumbersAreUnique(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	const workers = 20
+	numbers := make([]int, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			_, numbers[i], errs[i] = st.CreateCase(ctx, store.Case{GuildID: 1, Action: "warn", TargetID: 5, ModeratorID: 6})
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(numbers)
+	for i, n := range numbers {
+		if n != i+1 {
+			t.Fatalf("numbers = %v, want 1..%d", numbers, workers)
+		}
+	}
+}
+
+func TestSetCaseLogMessage(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	id, _, err := st.CreateCase(ctx, store.Case{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordHoneypotHit(ctx, HoneypotHit{GuildID: guild, UserID: 5, ChannelID: 1, MessageID: 2,
-		Content: "spam", Action: "ban", CaseID: id1}); err != nil {
+	if err := st.SetCaseLogMessage(ctx, id, 7, 8); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordHoneypotHit(ctx, HoneypotHit{GuildID: guild, UserID: 5, ChannelID: 1, MessageID: 3,
-		Action: "softban", Shadow: true, Error: "boom"}); err != nil {
+	r := readCase(t, st, id)
+	if r.logChannel == nil || *r.logChannel != 7 || r.logMessage == nil || *r.logMessage != 8 {
+		t.Errorf("log message: channel=%v message=%v", r.logChannel, r.logMessage)
+	}
+}
+
+func TestRecordHoneypotHit(t *testing.T) {
+	t.Parallel()
+	st := testdb.Store(t)
+	ctx := t.Context()
+	caseID, _, err := st.CreateCase(ctx, store.Case{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "antispam"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	atts := []store.Attachment{{ID: 4, Filename: "x.png", URL: "https://cdn/x.png", Size: 3}}
+	if err = st.RecordHoneypotHit(ctx, store.HoneypotHit{
+		GuildID: 1, UserID: 5, UserTag: "spammer", ChannelID: 2, MessageID: 3,
+		Content: "buy now", Attachments: atts, Action: "ban", CaseID: caseID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.RecordHoneypotHit(ctx, store.HoneypotHit{
+		GuildID: 1, UserID: 5, ChannelID: 2, MessageID: 4,
+		Action: "softban", Shadow: true, Error: "403 Missing Permissions",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type hit struct {
+		tag, content, action string
+		atts                 []store.Attachment
+		shadow               bool
+		errText              *string
+		caseID               *int64
+	}
+	rows, err := st.Pool.Query(ctx, `SELECT user_tag, content, action, attachments, shadow, error, case_id
+		FROM honeypot_hits WHERE guild_id = 1 AND user_id = 5 ORDER BY message_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits []hit
+	for rows.Next() {
+		var h hit
+		if err := rows.Scan(&h.tag, &h.content, &h.action, &h.atts, &h.shadow, &h.errText, &h.caseID); err != nil {
+			t.Fatal(err)
+		}
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("got %d hits, want 2", len(hits))
+	}
+	if h := hits[0]; h.tag != "spammer" || h.content != "buy now" || h.action != "ban" || h.shadow || h.errText != nil ||
+		h.caseID == nil || *h.caseID != caseID || !slices.Equal(h.atts, atts) {
+		t.Errorf("live hit: %+v", h)
+	}
+	if h := hits[1]; h.action != "softban" || !h.shadow || h.errText == nil || *h.errText != "403 Missing Permissions" ||
+		h.caseID != nil || h.atts == nil || len(h.atts) != 0 {
+		t.Errorf("shadow hit (no case, nil attachments -> []): %+v", h)
+	}
+
+	if err := st.RecordHoneypotHit(ctx, store.HoneypotHit{
+		GuildID: 1, UserID: 5, ChannelID: 2, MessageID: 5,
+		Action: "timeout",
+	}); err == nil {
+		t.Error("action outside ban/softban: want a check constraint error")
 	}
 }

@@ -1,0 +1,182 @@
+# Lint configuration: the enforced part of docs/code-standard.md.
+# Pinned version: GOLANGCI_LINT_VERSION in the Makefile (CI runs `make lint`).
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    # Correctness
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - exhaustive
+    - gosec
+    - nilerr
+    - nilnil
+    - noctx
+    - wrapcheck
+    # Style and readability
+    - gocritic
+    - godot
+    - misspell
+    - predeclared
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - prealloc
+    # Design rules
+    - depguard
+    - forbidigo
+    - gochecknoglobals
+    - gochecknoinits
+    - sloglint
+    # Complexity caps
+    - cyclop
+    - funlen
+    - gocognit
+    - nestif
+    # Tests
+    - thelper
+    - tparallel
+    # Lint hygiene
+    - nolintlint
+
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # reorders structs for padding; costs readability for bytes we don't need
+
+    errcheck:
+      check-type-assertions: true
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    gocritic:
+      enabled-tags: [diagnostic, style, performance]
+      disabled-checks:
+        - hugeParam    # disgo passes large event structs by value; copying them is its API
+        - unnamedResult # (id, number, err) style results are clearer than named returns here
+        - whyNoLint    # nolintlint already requires a reason
+
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+
+    wrapcheck:
+      # Errors from our own packages already carry context.
+      ignore-package-globs:
+        - github.com/hazptr/keiyoushi-bot/*
+      ignore-sigs:
+        - .Errorf(
+        - errors.New(
+        - errors.Unwrap(
+        - errors.Join(
+        - .Wrap(
+        - .Wrapf(
+
+    sloglint:
+      # attr-only rather than kv-only: the code already logs typed attributes
+      # (slog.String, slog.Any) everywhere, and they can't go out of key/value step.
+      attr-only: true
+      static-msg: true
+      key-naming-case: snake
+      no-global: all
+      context: scope
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(fmt\.Print.*|print|println)$
+          msg: log through the injected *slog.Logger
+        - pattern: ^panic$
+          msg: return an error (main exits with os.Exit; a truly impossible state gets a scoped nolint)
+
+    depguard:
+      rules:
+        banned:
+          list-mode: lax
+          deny:
+            - pkg: math/rand$
+              desc: use math/rand/v2 (or crypto/rand)
+            - pkg: io/ioutil
+              desc: deprecated; use io and os
+            - pkg: github.com/pkg/errors
+              desc: use errors and fmt.Errorf with %w
+            - pkg: log$
+              desc: use log/slog through the injected logger
+            - pkg: github.com/stretchr/testify
+              desc: use the standard testing package (see docs/code-standard.md)
+        internal-no-cmd:
+          files: ["**/internal/**"]
+          deny:
+            - pkg: github.com/hazptr/keiyoushi-bot/cmd
+              desc: internal packages must not depend on the binary
+
+    cyclop:
+      max-complexity: 15
+    funlen:
+      lines: 80
+      statements: 50
+    gocognit:
+      min-complexity: 20
+    nestif:
+      min-complexity: 4
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+  exclusions:
+    warn-unused: true
+    presets: [std-error-handling]
+    rules:
+      # Table-driven tests are long by design; complexity caps target production code.
+      - path: _test\.go
+        linters: [funlen, gocognit, cyclop, maintidx, wrapcheck, gosec, unparam]
+
+formatters:
+  enable:
+    - gofumpt
+    - gci
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule

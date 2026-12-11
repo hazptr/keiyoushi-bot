@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Pre-commit: format check and lint of the Go packages with staged changes.
+# Installed by `make hooks`. Bypass once with `git commit --no-verify` (CI still checks).
+# It checks the working-tree version of the staged files, so stage what you lint.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
+if [ ${#files[@]} -eq 0 ]; then
+	exit 0
+fi
+
+toolchain=$(awk '/^toolchain /{print $2}' go.mod)
+version=$(awk -F' := ' '/^GOLANGCI_LINT_VERSION/{print $2}' Makefile)
+lint() { GOTOOLCHAIN="$toolchain" go run "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version" "$@"; }
+
+if ! lint fmt --diff "${files[@]}"; then
+	echo "pre-commit: files are not formatted; run 'make fmt' and stage the result" >&2
+	exit 1
+fi
+
+mapfile -t pkgs < <(for f in "${files[@]}"; do echo "./$(dirname "$f")"; done | sort -u)
+if ! lint run "${pkgs[@]}"; then
+	echo "pre-commit: lint failed (see docs/code-standard.md)" >&2
+	exit 1
+fi
