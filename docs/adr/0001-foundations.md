@@ -19,7 +19,7 @@ replaces.
    memory use and straightforward concurrency.
 2. **Postgres via `jackc/pgx/v5`, schema migrations with `pressly/goose`, embedded in the binary.**
    Migrations live in `internal/store/migrations`, are applied at start, and are only ever added, never
-   edited once on `main`. Snowflakes are `BIGINT`. The initial migration creates the tables for the whole
+   edited once deployed (a deployed database has already applied them; goose would not run the edit). Snowflakes are `BIGINT`. The initial migration creates the tables for the whole
    feature plan up front.
 3. **One binary, deployed as a Docker image** (static binary on distroless, non-root) with a compose
    file that also runs Postgres. The planned staff dashboard is served by the same binary as server-rendered
@@ -37,4 +37,5 @@ replaces.
   imported once.
 - Postgres is a hard dependency at start: the bot waits up to a minute for it, then exits.
 - Every acting feature must implement the shadow branch and document it.
-- Snowflakes cross the `uint64`/`int64` boundary at the store, in one helper.
+- Snowflakes cross the `uint64`/`int64` boundary only inside the store, through one pair of conversion
+  functions (`id64` and `fromDB`).

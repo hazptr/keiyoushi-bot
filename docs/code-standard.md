@@ -1,13 +1,15 @@
 # Code standard
 
-This is the standard every change to keiyoushi-bot meets. Most of it is enforced by `make lint`
+This is the standard every change to keiyoushi-bot meets. Much of it is enforced by `make lint`
 (`.golangci.yml`, golangci-lint v2 at the version pinned in the `Makefile`), the pre-commit hook and CI;
-the rest is checked in review. Reviewers check structure, not just correctness. Why it is this strict:
+a rule followed by a linter name in parentheses is enforced by that linter, everything else is checked
+in review. Reviewers check structure, not just correctness. Why it is this strict:
 [ADR 0002](adr/0002-code-standard-and-lint-gate.md).
 
 A finding is fixed, not silenced. Where a fix is impossible or would change behaviour that a later slice
-owns, use a scoped `//nolint:<linter> // <reason>` on the line (nolintlint rejects a bare or unexplained
-one) and mention it in the branch description.
+owns, use a scoped `//nolint:<linter> // <reason>` on the line and mention it in the branch description.
+nolintlint rejects a directive without a linter name or a reason, and one that no longer suppresses
+anything; that it names exactly one linter is checked in review.
 
 ## Architecture first
 
@@ -27,19 +29,24 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
 
 ## Naming
 
-- Go conventions (revive `var-naming`, `receiver-naming`): `MixedCaps`, initialisms in one case (`ID`,
-  `URL`, `guildID`), short consistent receivers (`s *Service`, `d *Detector`), no `Get` prefix on getters.
-- Packages are short, lower-case nouns named for what they provide (`antispam`, `modlog`, `store`);
-  no `util`, `common`, `helpers`.
+- Go conventions: `MixedCaps` and initialisms in one case (`ID`, `URL`, `guildID`) (revive `var-naming`),
+  one receiver name per type (revive `receiver-naming`). Short receivers (`s *Service`, `d *Detector`)
+  and no `Get` prefix (`store.Message`, not `GetMessage`) are checked in review.
+- Packages are short, lower-case nouns named for what they provide (`antispam`, `modlog`, `store`,
+  `discordfmt`). Never a grab-bag package: `util`, `common`, `helpers`, `shared`, `misc`, `types`, `lib`
+  and the like are rejected (revive `package-naming`).
 - Don't repeat the package in the name: `antispam.Config`, not `antispam.AntispamConfig`.
 - Snowflake-typed values are `snowflake.ID`, never bare `uint64`, until they reach the database (`id64`).
 
 ## Package layout and boundaries
 
-- `cmd/bot` wires things together and owns the process; it holds no feature logic. `internal/...` never
-  imports `cmd/...` (depguard).
-- One feature, one package under `internal/`. Features don't reach into each other; shared types and
-  helpers move to a small shared package instead.
+- `cmd/bot` wires things together and owns the process; it holds no feature logic (review).
+- One feature, one package under `internal/`. Packages form layers
+  ([architecture.md](architecture.md#layers)): a feature package may import shared packages but never
+  another feature, and a shared package never imports a feature (depguard). Code two features need
+  moves to a small shared package named for what it provides, not into one of the features.
+  Today's one exception, `antispam` using `modlog`'s embed and posting helpers, is allowed by name in
+  `.golangci.yml` until slice 0b moves those helpers out.
 - Inside a feature, keep pure decision logic (no Discord, no database, no clock: time is a parameter)
   apart from the code with side effects, so the logic is table-tested without fakes. Slice 1 does this
   with `decide.go` and `embeds.go`.
@@ -52,10 +59,10 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
 - **No globals, no package-level mutable state** (gochecknoglobals, gochecknoinits). Constants,
   `Err…` sentinel errors, `//go:embed` file systems and the link-time `version` are the exceptions. Tables and lookup data are
   functions or constants.
-- **Constructor injection**: a component gets everything it uses (config, store, logger, clients) as
-  `New(...)` arguments and keeps them in unexported fields.
-- **Interfaces are defined by the consumer**, next to the code that uses them, with only the methods it
-  calls. Packages return concrete types.
+- **Constructor injection** (review): a component gets everything it uses (config, store, logger,
+  clients) as `New(...)` arguments and keeps them in unexported fields.
+- **Interfaces are defined by the consumer** (review), next to the code that uses them, with only the
+  methods it calls. Packages return concrete types.
 
 ```go
 // Good: the antispam package declares what it needs from Discord.
@@ -72,9 +79,16 @@ type DiscordAPI interface { /* 60 methods */ }
 
 ## Errors
 
-- Return errors; don't log and return the same error. The caller that can't return it logs it, once.
-- Wrap with `%w` and context saying what failed (wrapcheck: errors from other modules are always wrapped
-  at our boundary). Lower-case messages, no trailing punctuation, no "failed to".
+- Return errors; don't log and return the same error. The caller that can't return it logs it, once
+  (review).
+- Wrap with `%w` and context saying what failed (wrapcheck): errors from other modules are always
+  wrapped at our boundary. Lower-case messages, no trailing punctuation (revive `error-strings`), no
+  "failed to" (review).
+- Errors from our own packages may be returned as they are only from packages that wrap everything they
+  return; `.golangci.yml` lists them (`ignore-package-globs`, today `internal/store`). An error that comes
+  through an interface is wrapped at the call site, because the interface hides what produced it: a
+  consumer-side interface over Discord REST or the store is an adapter boundary, and wrapcheck checks it
+  like an external call.
 
 ```go
 // Good
@@ -86,20 +100,30 @@ return err
 return fmt.Errorf("failed to upsert message: %v", err)
 ```
 
-- Never swallow an error (errcheck, nilerr). If ignoring one is right, say why: `_ = x.Close() // read-only`.
+- Never swallow an error (errcheck, nilerr), including from `Close` on something we wrote or opened:
+  return it (joined with the main error in a deferred close) or, where nothing can return it, log it.
+  If ignoring one is right, assign it to `_` with the reason on the line: `_ = x.Close() // read-only`
+  (the reason is checked in review; errcheck accepts any `_ =`).
+- Close rows and statements on every path (sqlclosecheck); prefer `pgx.CollectRows` / `CollectOneRow`,
+  which close for you.
 - Compare with `errors.Is` / `errors.As` (errorlint), never `==` or string matching.
-- When callers branch on a failure, export a sentinel (`var ErrNotFound = errors.New(...)`) or a typed error. Otherwise a wrapped error is enough.
+- When callers branch on a failure, export a sentinel (`var ErrNotFound = errors.New(...)`) or a typed
+  error. Otherwise a wrapped error is enough.
+- On error, other results are zero values (review), unless the doc comment says what a partial result
+  means (`store.Messages` returns the rows read before a failure).
 - No `(nil, nil)` (nilnil): "not found" is `(zero, false, nil)` or a sentinel.
 - No `panic` outside truly impossible states (forbidigo); `main` exits with `os.Exit(1)` after logging.
 
 ## Context
 
-- `ctx context.Context` is the first parameter of anything that does I/O or may block (revive
-  `context-as-argument`), and it is passed down, never stored in a struct.
-- No `context.Background()` / `context.TODO()` below the entry points (contextcheck). Entry points are:
-  `main`, an event listener's `OnEvent` (disgo passes none), and a background job's start. Each creates
-  a context with a timeout from the process or job context.
-- Discord REST calls get the context with `rest.WithCtx(ctx)`; database calls take it directly.
+- `ctx context.Context` is the first parameter of anything that does I/O or may block (review; revive
+  `context-as-argument` checks it comes first when present), and it is passed down, never stored in a
+  struct (containedctx).
+- No `context.Background()` / `context.TODO()` below the entry points (review; contextcheck catches a
+  function that has a ctx and calls on with a new one). Entry points are: `main`, an event listener's
+  `OnEvent` (disgo passes none), and a background job's start. Each creates a context with a timeout
+  from the process or job context.
+- Discord REST calls get the context with `rest.WithCtx(ctx)`; database calls take it directly (review).
 
 ## Logging
 
@@ -115,11 +139,13 @@ log.ErrorContext(ctx, "create case", slog.Uint64("user", uint64(userID)), slog.A
 log.Error(fmt.Sprintf("could not create case for %d: %v", userID, err))
 ```
 
-- A component tags its logger once: `log.With(slog.String("module", "antispam"))`.
-- Levels: `error` when something the operator should look at failed, `warn` for degraded but handled,
+- A component tags its logger once: `log.With(slog.String("module", "antispam"))` (review).
+- Levels (review): `error` when something the operator should look at failed, `warn` for degraded but handled,
   `info` for state changes and actions taken, `debug` for detail.
 
 ## Concurrency
+
+Checked in review, except where noted:
 
 - Every goroutine has an owner that knows how it stops. Background jobs take the process context and
   return when it is done; the starter can wait for them.
@@ -131,21 +157,22 @@ log.Error(fmt.Sprintf("could not create case for %d: %v", userID, err))
 
 ## Tests
 
-- Table-driven, one row per case with a name, checked with plain `if` and `t.Errorf` (no testify).
-- `t.Parallel()` wherever the test touches no shared state (tparallel); database tests are parallel too,
-  each with its own schema.
-- Helpers call `t.Helper()` (thelper) and take `testing.TB` as `tb`.
-- Fakes over mocks: a small struct implementing the consumer interface and recording calls, not a
-  mocking framework with expectations.
-- No sleeps: time is a parameter (see `antispam.Detector`, `JoinEmbed(u, now)`), waits use channels or
-  contexts.
+- Table-driven, one row per case with a name, checked with plain `if` and `t.Errorf` (review; testify
+  is banned by depguard).
+- Every test and subtest calls `t.Parallel()` (paralleltest, tparallel); database tests are parallel
+  too, each with its own schema. A test that can't be parallel says why in its `//nolint:paralleltest`.
+- Helpers take `testing.TB` as `tb` (review) and call `tb.Helper()` first (thelper).
+- Fakes over mocks (review): a small struct implementing the consumer interface and recording calls,
+  not a mocking framework with expectations.
+- No sleeps and no wall clock (review): time is a parameter (see `antispam.Detector`, the `modlog`
+  embed builders' `now`), tests use fixed times, waits use channels or contexts.
 - What needs a unit test and what needs an integration test: [development.md](development.md#testing).
 
 ## Comments
 
 - Every exported identifier has a doc comment starting with its name (revive `exported`), and every
   package a package comment. Comments are sentences ending with a period (godot).
-- Explain why, not what: the constraint, the Discord quirk, the reason a simpler version is wrong.
+- Explain why, not what (review): the constraint, the Discord quirk, the reason a simpler version is wrong.
 
 ```go
 // Good

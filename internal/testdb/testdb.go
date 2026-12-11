@@ -59,7 +59,7 @@ func URL(tb testing.TB) string {
 	if err != nil {
 		tb.Fatalf("connect to test database: %v", err)
 	}
-	defer admin.Close(ctx)
+	defer closeConn(ctx, tb, admin)
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		tb.Fatalf("create schema %s: %v", schema, err)
 	}
@@ -100,8 +100,16 @@ func dropSchema(tb testing.TB, base, schema string) {
 		tb.Errorf("drop schema %s: %v", schema, err)
 		return
 	}
-	defer conn.Close(ctx)
+	defer closeConn(ctx, tb, conn)
 	if _, err := conn.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); err != nil {
 		tb.Errorf("drop schema %s: %v", schema, err)
+	}
+}
+
+// closeConn closes an admin connection, failing tb if that goes wrong.
+func closeConn(ctx context.Context, tb testing.TB, conn *pgx.Conn) {
+	tb.Helper()
+	if err := conn.Close(ctx); err != nil {
+		tb.Errorf("close test database connection: %v", err)
 	}
 }

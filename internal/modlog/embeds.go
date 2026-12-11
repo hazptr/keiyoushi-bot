@@ -85,8 +85,9 @@ func humanSize(n int) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-// EditEmbed logs an edited message. old is nil when the message wasn't cached.
-func EditEmbed(old *store.CachedMessage, now store.CachedMessage, jumpURL string) discord.Embed {
+// EditEmbed logs an edited message, cur being its new state. old is nil when the message
+// wasn't cached.
+func EditEmbed(old *store.CachedMessage, cur store.CachedMessage, jumpURL string, now time.Time) discord.Embed {
 	before := "*(not in cache)*"
 	if old != nil {
 		before = Quote(old.Content, maxFieldValue)
@@ -94,20 +95,20 @@ func EditEmbed(old *store.CachedMessage, now store.CachedMessage, jumpURL string
 	return discord.NewEmbed().
 		WithTitle("Message edited").
 		WithColor(ColorYellow).
-		WithDescription(fmt.Sprintf("%s in <#%d> · [jump](%s)", userLine(now.AuthorID, now.AuthorTag), now.ChannelID, jumpURL)).
+		WithDescription(fmt.Sprintf("%s in <#%d> · [jump](%s)", userLine(cur.AuthorID, cur.AuthorTag), cur.ChannelID, jumpURL)).
 		AddField("Before", before, false).
-		AddField("After", Quote(now.Content, maxFieldValue), false).
-		WithFooterText(fmt.Sprintf("Message %d", now.MessageID)).
-		WithTimestamp(time.Now())
+		AddField("After", Quote(cur.Content, maxFieldValue), false).
+		WithFooterText(fmt.Sprintf("Message %d", cur.MessageID)).
+		WithTimestamp(now)
 }
 
 // DeleteEmbed logs a deleted message. m is nil when it wasn't cached.
-func DeleteEmbed(m *store.CachedMessage, channelID, messageID snowflake.ID) discord.Embed {
+func DeleteEmbed(m *store.CachedMessage, channelID, messageID snowflake.ID, now time.Time) discord.Embed {
 	e := discord.NewEmbed().
 		WithTitle("Message deleted").
 		WithColor(ColorRed).
 		WithFooterText(fmt.Sprintf("Message %d", messageID)).
-		WithTimestamp(time.Now())
+		WithTimestamp(now)
 	if m == nil {
 		return e.WithDescription(fmt.Sprintf("In <#%d>, sent %s. Not in cache.", channelID, Relative(messageID.Time())))
 	}
@@ -120,13 +121,13 @@ func DeleteEmbed(m *store.CachedMessage, channelID, messageID snowflake.ID) disc
 }
 
 // BulkDeleteMessage logs a bulk delete with a transcript file of what was cached.
-func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []store.CachedMessage) discord.MessageCreate {
+func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []store.CachedMessage, now time.Time) discord.MessageCreate {
 	e := discord.NewEmbed().
 		WithTitle("Messages bulk deleted").
 		WithColor(ColorRed).
 		WithDescription(fmt.Sprintf("%d messages in <#%d>, %d of them cached (transcript attached).",
 			len(ids), channelID, len(cached))).
-		WithTimestamp(time.Now())
+		WithTimestamp(now)
 	authors := map[snowflake.ID]int{}
 	for i := range cached {
 		authors[cached[i].AuthorID]++
@@ -238,25 +239,25 @@ func strPtrEq(a, b *string) bool {
 	return *a == *b
 }
 
-// MemberUpdateEmbeds returns one embed per kind of change between old and now (nickname,
+// MemberUpdateEmbeds returns one embed per kind of change between old and cur (nickname,
 // roles, server avatar). old must be a cached member; a zero old yields nothing.
-func MemberUpdateEmbeds(old, now discord.Member) []discord.Embed {
+func MemberUpdateEmbeds(old, cur discord.Member, now time.Time) []discord.Embed {
 	if old.User.ID == 0 {
 		return nil
 	}
-	who := userLine(now.User.ID, now.User.Username)
+	who := userLine(cur.User.ID, cur.User.Username)
 	var out []discord.Embed
-	if !strPtrEq(old.Nick, now.Nick) {
+	if !strPtrEq(old.Nick, cur.Nick) {
 		out = append(out, discord.NewEmbed().
 			WithTitle("Nickname changed").
 			WithColor(ColorBlue).
 			WithDescription(who).
 			AddField("Before", nick(old.Nick), true).
-			AddField("After", nick(now.Nick), true).
-			WithTimestamp(time.Now()))
+			AddField("After", nick(cur.Nick), true).
+			WithTimestamp(now))
 	}
-	if added, removed := RoleDiff(old.RoleIDs, now.RoleIDs); len(added)+len(removed) > 0 {
-		e := discord.NewEmbed().WithTitle("Roles changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(time.Now())
+	if added, removed := RoleDiff(old.RoleIDs, cur.RoleIDs); len(added)+len(removed) > 0 {
+		e := discord.NewEmbed().WithTitle("Roles changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(now)
 		if len(added) > 0 {
 			e = e.AddField("Added", Truncate(roleMentions(added), maxFieldValue), false)
 		}
@@ -265,9 +266,9 @@ func MemberUpdateEmbeds(old, now discord.Member) []discord.Embed {
 		}
 		out = append(out, e)
 	}
-	if !strPtrEq(old.Avatar, now.Avatar) {
-		e := discord.NewEmbed().WithTitle("Server avatar changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(time.Now())
-		if u := now.AvatarURL(); u != nil {
+	if !strPtrEq(old.Avatar, cur.Avatar) {
+		e := discord.NewEmbed().WithTitle("Server avatar changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(now)
+		if u := cur.AvatarURL(); u != nil {
 			e = e.WithThumbnail(*u)
 		} else {
 			e = e.AddField("After", "*(removed)*", false)
@@ -339,7 +340,7 @@ func timeoutChange(e discord.AuditLogEntry) (kind string, until *time.Time, ok b
 }
 
 // ModActionEmbed logs a moderation action. targetName may be empty.
-func ModActionEmbed(a ModAction, targetName string) discord.Embed {
+func ModActionEmbed(a ModAction, targetName string, now time.Time) discord.Embed {
 	titles := map[string]string{
 		"ban": "Member banned", "unban": "Member unbanned", "kick": "Member kicked",
 		"timeout": "Member timed out", "untimeout": "Timeout removed",
@@ -357,7 +358,7 @@ func ModActionEmbed(a ModAction, targetName string) discord.Embed {
 		AddField("Member", userLine(a.TargetID, targetName), false).
 		AddField("Moderator", fmt.Sprintf("<@%d>", a.ModeratorID), true).
 		AddField("Reason", Truncate(reason, maxFieldValue), false).
-		WithTimestamp(time.Now())
+		WithTimestamp(now)
 	if a.Until != nil {
 		e = e.AddField("Until", fmt.Sprintf("%s (%s)", Full(*a.Until), Relative(*a.Until)), true)
 	}

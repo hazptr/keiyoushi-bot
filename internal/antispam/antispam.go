@@ -167,7 +167,7 @@ func (s *Service) honeypot(ctx context.Context, c *bot.Client, m discord.Message
 	if hit.Error != "" {
 		e = e.AddField("Error", modlog.Truncate(hit.Error, 1024), false)
 	}
-	s.alert(c, e, "")
+	s.alert(ctx, c, e, "")
 }
 
 // honeypotAct bans (or softbans) the author and opens a case. It returns the case ID (0 if
@@ -243,10 +243,10 @@ func (s *Service) duplicates(ctx context.Context, c *bot.Client, m discord.Messa
 	if s.cfg.AlertRoleID != 0 && !s.cfg.Shadow {
 		ping = fmt.Sprintf("<@&%d>", s.cfg.AlertRoleID)
 	}
-	s.alert(c, e, ping)
+	s.alert(ctx, c, e, ping)
 }
 
-func (s *Service) alert(c *bot.Client, e discord.Embed, ping string) {
+func (s *Service) alert(ctx context.Context, c *bot.Client, e discord.Embed, ping string) {
 	if s.cfg.AlertChannel == 0 {
 		return
 	}
@@ -255,7 +255,7 @@ func (s *Service) alert(c *bot.Client, e discord.Embed, ping string) {
 		mc.Content = ping
 		mc.AllowedMentions = &discord.AllowedMentions{Roles: []snowflake.ID{s.cfg.AlertRoleID}}
 	}
-	if _, err := modlog.Post(c.Rest, s.cfg.AlertChannel, mc); err != nil {
-		s.log.Error("post alert", slog.Any("err", err))
+	if _, err := modlog.Post(ctx, c.Rest, s.cfg.AlertChannel, mc); err != nil {
+		s.log.ErrorContext(ctx, "post alert", slog.Any("err", err))
 	}
 }

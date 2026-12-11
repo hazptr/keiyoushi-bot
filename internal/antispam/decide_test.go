@@ -13,23 +13,24 @@ import (
 func TestParseHoneypotAction(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
+		name    string
 		in      string
 		want    Action
 		wantErr bool
 	}{
-		{"", ActionBan, false},
-		{"ban", ActionBan, false},
-		{"BAN", ActionBan, false},
-		{"\tsoftban\n", ActionSoftban, false},
-		{"SoftBan", ActionSoftban, false},
-		{"kick", ActionNone, true},
-		{"timeout", ActionNone, true},
-		{"soft ban", ActionNone, true},
+		{"empty is the default", "", ActionBan, false},
+		{"ban", "ban", ActionBan, false},
+		{"upper case", "BAN", ActionBan, false},
+		{"surrounding whitespace", "\tsoftban\n", ActionSoftban, false},
+		{"mixed case", "SoftBan", ActionSoftban, false},
+		{"kick is not an action", "kick", ActionNone, true},
+		{"timeout is not a honeypot action", "timeout", ActionNone, true},
+		{"inner space", "soft ban", ActionNone, true},
 	}
 	for _, c := range cases {
 		got, err := ParseHoneypotAction(c.in)
 		if got != c.want || (err != nil) != c.wantErr {
-			t.Errorf("ParseHoneypotAction(%q) = %q, %v; want %q, error %v", c.in, got, err, c.want, c.wantErr)
+			t.Errorf("%s: ParseHoneypotAction(%q) = %q, %v; want %q, error %v", c.name, c.in, got, err, c.want, c.wantErr)
 		}
 	}
 }
@@ -37,18 +38,19 @@ func TestParseHoneypotAction(t *testing.T) {
 func TestAuthorExempt(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
+		name   string
 		author Author
 		want   bool
 	}{
-		{Author{}, false},
-		{Author{Bot: true}, true},
-		{Author{System: true}, true},
-		{Author{Staff: true}, true},
-		{Author{IsOwner: true}, true},
+		{"member", Author{}, false},
+		{"bot", Author{Bot: true}, true},
+		{"system", Author{System: true}, true},
+		{"staff", Author{Staff: true}, true},
+		{"owner", Author{IsOwner: true}, true},
 	}
 	for _, c := range cases {
 		if got := c.author.Exempt(); got != c.want {
-			t.Errorf("%+v.Exempt() = %v, want %v", c.author, got, c.want)
+			t.Errorf("%s: Exempt() = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -114,27 +116,27 @@ func TestHoneypotDecision(t *testing.T) {
 
 func TestNormalize(t *testing.T) {
 	t.Parallel()
-	cases := []struct{ in, want string }{
-		{"", ""},
-		{"   \n\t ", ""},
-		{"  Free   NITRO\n\nhere ", "free nitro here"},
-		{"\tline one\r\nline two", "line one line two"},
-		{"free\u200bnitro", "freenitro"},               // zero-width space
-		{"discord.gift/abc\u200d", "discord.gift/abc"}, // zero-width joiner
-		{"\ufefffree nitro\u2060", "free nitro"},       // BOM, word joiner
-		{"\u202efree nitro", "free nitro"},             // right-to-left override
-		{"\u200b\u200d", ""},                           // only invisible characters
-		{"ＦＲＥＥ nitro", "free nitro"},                   // full-width letters
-		{"free\u00a0nitro", "free nitro"},              // no-break space
-		{"free\u3000nitro", "free nitro"},              // ideographic space
-		{"\ufb01ve", "five"},                           // fi ligature
-		{"cafe\u0301", "café"},                         // combining accent composes
-		{"ÄÖÜ ΣΑΣ", "äöü σασ"},
-		{"𝐟𝐫𝐞𝐞", "free"}, // mathematical bold
+	cases := []struct{ name, in, want string }{
+		{"empty", "", ""},
+		{"only whitespace", "   \n\t ", ""},
+		{"case and runs of whitespace", "  Free   NITRO\n\nhere ", "free nitro here"},
+		{"tabs and CRLF", "\tline one\r\nline two", "line one line two"},
+		{"zero-width space", "free\u200bnitro", "freenitro"},
+		{"zero-width joiner", "discord.gift/abc\u200d", "discord.gift/abc"},
+		{"BOM and word joiner", "\ufefffree nitro\u2060", "free nitro"},
+		{"right-to-left override", "\u202efree nitro", "free nitro"},
+		{"only invisible characters", "\u200b\u200d", ""},
+		{"full-width letters", "ＦＲＥＥ nitro", "free nitro"},
+		{"no-break space", "free\u00a0nitro", "free nitro"},
+		{"ideographic space", "free\u3000nitro", "free nitro"},
+		{"fi ligature", "\ufb01ve", "five"},
+		{"combining accent composes", "cafe\u0301", "café"},
+		{"non-Latin case folding", "ÄÖÜ ΣΑΣ", "äöü σασ"},
+		{"mathematical bold", "𝐟𝐫𝐞𝐞", "free"},
 	}
 	for _, c := range cases {
 		if got := Normalize(c.in); got != c.want {
-			t.Errorf("Normalize(%q) = %q, want %q", c.in, got, c.want)
+			t.Errorf("%s: Normalize(%q) = %q, want %q", c.name, c.in, got, c.want)
 		}
 	}
 }

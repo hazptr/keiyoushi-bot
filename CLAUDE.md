@@ -21,7 +21,7 @@ for anything touching the DB (`internal/testdb`), `docs/<feature>.md` and `docs/
 
 ## Code standard
 
-`docs/code-standard.md` is binding; `make lint` enforces most of it. The key rules:
+`docs/code-standard.md` is binding; `make lint` enforces its mechanical part. The key rules:
 
 - No globals or package-level mutable state; no `init`.
 - Constructor injection: dependencies come in through `New(...)`.

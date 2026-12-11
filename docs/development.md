@@ -18,7 +18,7 @@ To run the bot locally, see the README quick start; configuration is in [configu
 | `make fmt` | Formats everything with gofumpt and gci. |
 | `make fmt-check` | Fails with the diff if anything is unformatted. |
 | `make vet` | `go vet ./...` |
-| `make lint` | `fmt-check`, `vet`, then golangci-lint with `.golangci.yml`. Same as CI. |
+| `make lint` | `fmt-check`, `vet`, then golangci-lint with `.golangci.yml`. CI runs it too, after checking that `go mod tidy` changes nothing. |
 | `make test` | `go test -race ./...`. Database tests skip. |
 | `make test-db` | Every test, including database integration tests, against a throwaway `postgres:17` container (`kbot-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/store`. |
 | `make build` | Static binary `./bot` with the version from `git describe`. |

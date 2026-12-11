@@ -174,7 +174,7 @@ func LoadConfig(get func(string) string) (Config, error) {
 	if c.HoneypotDeleteSpan < 0 || c.HoneypotDeleteSpan > 7*24*time.Hour {
 		r.errs = append(r.errs, errors.New("HONEYPOT_DELETE_MESSAGES must be between 0 and 168h"))
 	}
-	if c.DupTimeout <= 0 || c.DupTimeout > 28*24*time.Hour {
+	if c.DupTimeout < time.Second || c.DupTimeout > 28*24*time.Hour {
 		r.errs = append(r.errs, errors.New("DUPLICATE_TIMEOUT must be between 1s and 672h (Discord's limit)"))
 	}
 	if c.DupChannels < 2 {

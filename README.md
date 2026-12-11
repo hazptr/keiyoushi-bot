@@ -13,7 +13,8 @@ This slice has:
   from the audit log, which shows the moderator and reason.
 - **Shadow mode** (`SHADOW_MODE=true`, the default). Anti-spam posts `[shadow] would ...` alerts and takes
   no action. Run it this way next to the old bots first.
-- `/status` (staff only) shows the mode, uptime, database and gateway state.
+- `/status` shows the mode, uptime, database and gateway state, only to the member who runs it. By default only
+  members with Manage Messages can use it; *Server Settings → Integrations* can change who may.
 
 Mod commands, tags, auto responses, sticky messages and levels come in later slices. Their tables are
 already in the schema.

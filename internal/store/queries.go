@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// id64 converts a snowflake to its BIGINT column value. Snowflakes are 63-bit (41 bits of
-// milliseconds since 2015 at the top), so the conversion never overflows.
+// id64 converts a snowflake to its BIGINT column value. A snowflake's top 42 bits are
+// milliseconds since 2015, and the highest of them stays clear until 2084, so the value fits.
 func id64(id snowflake.ID) int64 { return int64(id) } //nolint:gosec // see above
 
 // fromDB converts a BIGINT column value back to a snowflake; the column only ever holds id64 output.
@@ -86,8 +86,8 @@ func scanMessage(row pgx.Row) (CachedMessage, error) {
 	return m, nil
 }
 
-// GetMessage returns a cached message; ok is false when it isn't cached.
-func (s *Store) GetMessage(ctx context.Context, id snowflake.ID) (CachedMessage, bool, error) {
+// Message returns a cached message; ok is false when it isn't cached.
+func (s *Store) Message(ctx context.Context, id snowflake.ID) (CachedMessage, bool, error) {
 	m, err := scanMessage(s.Pool.QueryRow(ctx, `SELECT `+messageCols+` FROM message_cache WHERE message_id = $1`, id64(id)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, false, nil
@@ -95,8 +95,9 @@ func (s *Store) GetMessage(ctx context.Context, id snowflake.ID) (CachedMessage,
 	return m, err == nil, err
 }
 
-// GetMessages returns the cached messages among ids, oldest first.
-func (s *Store) GetMessages(ctx context.Context, ids []snowflake.ID) ([]CachedMessage, error) {
+// Messages returns the cached messages among ids, oldest first. If reading fails part way,
+// it returns the messages read so far with the error, so a log can still show them.
+func (s *Store) Messages(ctx context.Context, ids []snowflake.ID) ([]CachedMessage, error) {
 	raw := make([]int64, len(ids))
 	for i, id := range ids {
 		raw[i] = id64(id)
@@ -110,12 +111,12 @@ func (s *Store) GetMessages(ctx context.Context, ids []snowflake.ID) ([]CachedMe
 	for rows.Next() {
 		m, err := scanMessage(rows)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read cached messages: %w", err)
+		return out, fmt.Errorf("read cached messages: %w", err)
 	}
 	return out, nil
 }
@@ -178,7 +179,7 @@ func (s *Store) CreateCase(ctx context.Context, c Case) (int64, int, error) {
 		return nil
 	})
 	if err != nil {
-		return id, number, fmt.Errorf("create %s case: %w", c.Action, err)
+		return 0, 0, fmt.Errorf("create %s case: %w", c.Action, err)
 	}
 	return id, number, nil
 }

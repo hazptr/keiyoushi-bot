@@ -15,6 +15,16 @@ import (
 
 func runes(s string) int { return len([]rune(s)) }
 
+// at is the fixed "now" the embed builders get in these tests.
+func at() time.Time { return time.Unix(1_750_000_000, 0) }
+
+func checkTimestamp(tb testing.TB, name string, e discord.Embed) {
+	tb.Helper()
+	if e.Timestamp == nil || !e.Timestamp.Equal(at()) {
+		tb.Errorf("%s: timestamp %v, want %v", name, e.Timestamp, at())
+	}
+}
+
 func field(e discord.Embed, name string) (discord.EmbedField, bool) {
 	for _, f := range e.Fields {
 		if f.Name == name {
@@ -35,24 +45,25 @@ func fieldNames(e discord.Embed) []string {
 func TestTruncate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
+		name string
 		in   string
 		n    int
 		want string
 	}{
-		{"", 5, ""},
-		{"héllo", 10, "héllo"},
-		{"héllo", 5, "héllo"},
-		{"héllo world", 5, "héll…"},
-		{"héllo", 1, "…"},
-		{"日本語のテキスト", 4, "日本語…"},
+		{"empty", "", 5, ""},
+		{"shorter", "héllo", 10, "héllo"},
+		{"exactly n runes", "héllo", 5, "héllo"},
+		{"cut, counting runes", "héllo world", 5, "héll…"},
+		{"only the mark fits", "héllo", 1, "…"},
+		{"wide characters", "日本語のテキスト", 4, "日本語…"},
 	}
 	for _, c := range cases {
 		got := Truncate(c.in, c.n)
 		if got != c.want {
-			t.Errorf("Truncate(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+			t.Errorf("%s: Truncate(%q, %d) = %q, want %q", c.name, c.in, c.n, got, c.want)
 		}
 		if runes(got) > c.n {
-			t.Errorf("Truncate(%q, %d) is %d runes", c.in, c.n, runes(got))
+			t.Errorf("%s: Truncate(%q, %d) is %d runes", c.name, c.in, c.n, runes(got))
 		}
 	}
 }
@@ -85,17 +96,17 @@ func TestQuote(t *testing.T) {
 
 func TestDiscordEscape(t *testing.T) {
 	t.Parallel()
-	cases := []struct{ in, want string }{
-		{"plain", "plain"},
-		{"a_b", `a\_b`},
-		{"*bold* __u__", `\*bold\* \_\_u\_\_`},
-		{"~~s~~ ||spoiler||", `\~\~s\~\~ \|\|spoiler\|\|`},
-		{"`code`", "\\`code\\`"},
-		{"> quote", `\> quote`},
+	cases := []struct{ name, in, want string }{
+		{"plain", "plain", "plain"},
+		{"underscore", "a_b", `a\_b`},
+		{"bold and underline", "*bold* __u__", `\*bold\* \_\_u\_\_`},
+		{"strike and spoiler", "~~s~~ ||spoiler||", `\~\~s\~\~ \|\|spoiler\|\|`},
+		{"code", "`code`", "\\`code\\`"},
+		{"quote", "> quote", `\> quote`},
 	}
 	for _, c := range cases {
 		if got := discordEscape(c.in); got != c.want {
-			t.Errorf("discordEscape(%q) = %q, want %q", c.in, got, c.want)
+			t.Errorf("%s: discordEscape(%q) = %q, want %q", c.name, c.in, got, c.want)
 		}
 	}
 }
@@ -113,20 +124,21 @@ func TestUserLine(t *testing.T) {
 func TestHumanSize(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
+		name string
 		n    int
 		want string
 	}{
-		{0, "0 B"},
-		{1023, "1023 B"},
-		{1024, "1.0 KB"},
-		{1536, "1.5 KB"},
-		{1<<20 - 1, "1024.0 KB"},
-		{1 << 20, "1.0 MB"},
-		{25 << 20, "25.0 MB"},
+		{"zero", 0, "0 B"},
+		{"largest in bytes", 1023, "1023 B"},
+		{"one KB", 1024, "1.0 KB"},
+		{"fractional KB", 1536, "1.5 KB"},
+		{"largest in KB", 1<<20 - 1, "1024.0 KB"},
+		{"one MB", 1 << 20, "1.0 MB"},
+		{"upload limit", 25 << 20, "25.0 MB"},
 	}
 	for _, c := range cases {
 		if got := humanSize(c.n); got != c.want {
-			t.Errorf("humanSize(%d) = %q, want %q", c.n, got, c.want)
+			t.Errorf("%s: humanSize(%d) = %q, want %q", c.name, c.n, got, c.want)
 		}
 	}
 }
@@ -148,7 +160,7 @@ func TestAttachmentLines(t *testing.T) {
 
 func TestEditEmbed(t *testing.T) {
 	t.Parallel()
-	now := store.CachedMessage{MessageID: 77, ChannelID: 10, AuthorID: 5, AuthorTag: "u", Content: "after"}
+	cur := store.CachedMessage{MessageID: 77, ChannelID: 10, AuthorID: 5, AuthorTag: "u", Content: "after"}
 	cases := []struct {
 		name       string
 		old        *store.CachedMessage
@@ -159,7 +171,8 @@ func TestEditEmbed(t *testing.T) {
 		{"cached, was empty", &store.CachedMessage{}, "*(no text)*"},
 	}
 	for _, c := range cases {
-		e := EditEmbed(c.old, now, "https://discord.com/channels/1/10/77")
+		e := EditEmbed(c.old, cur, "https://discord.com/channels/1/10/77", at())
+		checkTimestamp(t, c.name, e)
 		before, _ := field(e, "Before")
 		after, _ := field(e, "After")
 		if before.Value != c.wantBefore || after.Value != "```\nafter\n```" {
@@ -173,7 +186,7 @@ func TestEditEmbed(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("z", 5000)
-	e := EditEmbed(&store.CachedMessage{Content: long}, store.CachedMessage{Content: long}, "u")
+	e := EditEmbed(&store.CachedMessage{Content: long}, store.CachedMessage{Content: long}, "u", at())
 	for _, f := range e.Fields {
 		if runes(f.Value) > maxFieldValue {
 			t.Errorf("field %s is %d runes", f.Name, runes(f.Value))
@@ -185,7 +198,8 @@ func TestDeleteEmbed(t *testing.T) {
 	t.Parallel()
 	sent := time.Unix(1_700_000_000, 0)
 	id := snowflake.New(sent)
-	e := DeleteEmbed(nil, 10, id)
+	e := DeleteEmbed(nil, 10, id, at())
+	checkTimestamp(t, "uncached", e)
 	if e.Description != "In <#10>, sent <t:1700000000:R>. Not in cache." || len(e.Fields) != 0 {
 		t.Errorf("uncached: %+v", e)
 	}
@@ -194,13 +208,13 @@ func TestDeleteEmbed(t *testing.T) {
 	}
 
 	m := &store.CachedMessage{AuthorID: 5, AuthorTag: "a_b", Content: "bye", CreatedAt: sent}
-	e = DeleteEmbed(m, 10, 1)
+	e = DeleteEmbed(m, 10, 1, at())
 	if e.Description != "<@5> a\\_b (`5`) in <#10>, sent <t:1700000000:R>\n```\nbye\n```" || len(e.Fields) != 0 {
 		t.Errorf("cached without attachments: %+v", e)
 	}
 	m.Attachments = []store.Attachment{{Filename: "x.txt", URL: "u", Size: 2048}}
 	m.Content = strings.Repeat("q", 6000)
-	e = DeleteEmbed(m, 10, 1)
+	e = DeleteEmbed(m, 10, 1, at())
 	if names := fieldNames(e); !slices.Equal(names, []string{"Attachments"}) {
 		t.Errorf("fields = %v", names)
 	}
@@ -219,11 +233,12 @@ func TestBulkDeleteMessage(t *testing.T) {
 			Attachments: []store.Attachment{{Filename: "f.png", URL: "https://cdn/f.png"}},
 		},
 	}
-	mc := BulkDeleteMessage(100, []snowflake.ID{1, 2, 3, 4}, cached)
+	mc := BulkDeleteMessage(100, []snowflake.ID{1, 2, 3, 4}, cached, at())
 	if len(mc.Files) != 1 || len(mc.Embeds) != 1 || mc.Files[0].Name != "bulk-delete-100.txt" {
 		t.Fatalf("message = %+v", mc)
 	}
 	e := mc.Embeds[0]
+	checkTimestamp(t, "bulk delete", e)
 	if e.Description != "4 messages in <#100>, 3 of them cached (transcript attached)." {
 		t.Errorf("description = %q", e.Description)
 	}
@@ -231,7 +246,7 @@ func TestBulkDeleteMessage(t *testing.T) {
 		t.Errorf("authors, most messages first: %q", authors.Value)
 	}
 
-	none := BulkDeleteMessage(100, []snowflake.ID{1}, nil)
+	none := BulkDeleteMessage(100, []snowflake.ID{1}, nil, at())
 	if len(none.Files) != 0 || len(none.Embeds[0].Fields) != 0 {
 		t.Errorf("nothing cached: no transcript and no authors field: %+v", none)
 	}
@@ -286,6 +301,9 @@ func TestJoinEmbed(t *testing.T) {
 		if e.Thumbnail == nil || e.Thumbnail.URL == "" {
 			t.Errorf("%s: no avatar thumbnail", c.name)
 		}
+		if e.Timestamp == nil || !e.Timestamp.Equal(c.now) {
+			t.Errorf("%s: timestamp %v, want %v", c.name, e.Timestamp, c.now)
+		}
 	}
 }
 
@@ -303,7 +321,8 @@ func TestLeaveEmbed(t *testing.T) {
 		{"joined and roles", discord.Member{JoinedAt: &joined, RoleIDs: []snowflake.ID{1, 2}}, []string{"Joined", "Roles"}},
 	}
 	for _, c := range cases {
-		e := LeaveEmbed(u, c.member, time.Now())
+		e := LeaveEmbed(u, c.member, at())
+		checkTimestamp(t, c.name, e)
 		if !slices.Equal(fieldNames(e), c.want) {
 			t.Errorf("%s: fields %v, want %v", c.name, fieldNames(e), c.want)
 		}
@@ -340,12 +359,13 @@ func ptr(s string) *string { return &s }
 func TestMemberUpdateEmbeds(t *testing.T) {
 	t.Parallel()
 	u := discord.User{ID: 42, Username: "someone"}
+	update := func(old, cur discord.Member) []discord.Embed { return MemberUpdateEmbeds(old, cur, at()) }
 	member := func(nick, avatar *string, roles ...snowflake.ID) discord.Member {
 		return discord.Member{User: u, GuildID: 1, Nick: nick, Avatar: avatar, RoleIDs: roles}
 	}
 	cases := []struct {
 		name     string
-		old, now discord.Member
+		old, cur discord.Member
 		want     []string
 	}{
 		{"uncached old member", discord.Member{}, member(ptr("x"), nil, 1), nil},
@@ -363,15 +383,16 @@ func TestMemberUpdateEmbeds(t *testing.T) {
 	}
 	for _, c := range cases {
 		var titles []string
-		for _, e := range MemberUpdateEmbeds(c.old, c.now) {
+		for _, e := range update(c.old, c.cur) {
 			titles = append(titles, e.Title)
+			checkTimestamp(t, c.name, e)
 		}
 		if !slices.Equal(titles, c.want) {
 			t.Errorf("%s: embeds %v, want %v", c.name, titles, c.want)
 		}
 	}
 
-	nickCleared := MemberUpdateEmbeds(member(ptr("old_nick"), nil), member(nil, nil))[0]
+	nickCleared := update(member(ptr("old_nick"), nil), member(nil, nil))[0]
 	if b, _ := field(nickCleared, "Before"); b.Value != `old\_nick` {
 		t.Errorf("before = %q", b.Value)
 	}
@@ -379,20 +400,20 @@ func TestMemberUpdateEmbeds(t *testing.T) {
 		t.Errorf("after = %q", a.Value)
 	}
 
-	roles := MemberUpdateEmbeds(member(nil, nil, 1, 2), member(nil, nil, 2, 3))[0]
+	roles := update(member(nil, nil, 1, 2), member(nil, nil, 2, 3))[0]
 	if !slices.Equal(fieldNames(roles), []string{"Added", "Removed"}) {
 		t.Errorf("role fields %v", fieldNames(roles))
 	}
-	onlyRemoved := MemberUpdateEmbeds(member(nil, nil, 1, 2), member(nil, nil, 2))[0]
+	onlyRemoved := update(member(nil, nil, 1, 2), member(nil, nil, 2))[0]
 	if r, _ := field(onlyRemoved, "Removed"); !slices.Equal(fieldNames(onlyRemoved), []string{"Removed"}) || r.Value != "<@&1>" {
 		t.Errorf("only removed: %+v", onlyRemoved.Fields)
 	}
 
-	set := MemberUpdateEmbeds(member(nil, nil), member(nil, ptr("hash")))[0]
+	set := update(member(nil, nil), member(nil, ptr("hash")))[0]
 	if set.Thumbnail == nil || !strings.Contains(set.Thumbnail.URL, "hash") || len(set.Fields) != 0 {
 		t.Errorf("avatar set: %+v", set)
 	}
-	removed := MemberUpdateEmbeds(member(nil, ptr("hash")), member(nil, nil))[0]
+	removed := update(member(nil, ptr("hash")), member(nil, nil))[0]
 	if a, _ := field(removed, "After"); removed.Thumbnail != nil || a.Value != "*(removed)*" {
 		t.Errorf("avatar removed: %+v", removed)
 	}
@@ -402,7 +423,7 @@ func auditEntry(action discord.AuditLogEvent, changes ...discord.AuditLogChange)
 	target := snowflake.ID(7)
 	reason := "spam"
 	return discord.AuditLogEntry{
-		ID:         snowflake.New(time.Now()),
+		ID:         snowflake.New(at()),
 		TargetID:   &target,
 		UserID:     9,
 		ActionType: action,
@@ -411,13 +432,13 @@ func auditEntry(action discord.AuditLogEvent, changes ...discord.AuditLogChange)
 	}
 }
 
-func timeoutEdit(t *testing.T, newValue any) discord.AuditLogChange {
-	t.Helper()
+func timeoutEdit(tb testing.TB, newValue any) discord.AuditLogChange {
+	tb.Helper()
 	c := discord.AuditLogChange{Key: discord.AuditLogChangeKeyCommunicationDisabledUntil}
 	if newValue != nil {
 		raw, err := json.Marshal(newValue)
 		if err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		c.NewValue = raw
 	}
@@ -426,8 +447,9 @@ func timeoutEdit(t *testing.T, newValue any) discord.AuditLogChange {
 
 func TestParseAuditEntry(t *testing.T) {
 	t.Parallel()
-	future := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	past := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	// auditEntry's entries are made at at(); a timeout is "set" when it ends after that.
+	future := at().Add(time.Hour).UTC()
+	past := at().Add(-time.Hour).UTC()
 	noTarget := auditEntry(discord.AuditLogEventMemberBanAdd)
 	noTarget.TargetID = nil
 	noReason := auditEntry(discord.AuditLogEventMemberKick)
@@ -480,23 +502,30 @@ func TestModActionEmbed(t *testing.T) {
 	t.Parallel()
 	until := time.Unix(1_700_000_000, 0)
 	cases := []struct {
+		name       string
 		action     ModAction
 		wantTitle  string
 		wantColor  int
 		wantFields []string
 	}{
-		{ModAction{Kind: "ban", Reason: "spam"}, "Member banned", ColorRed, []string{"Member", "Moderator", "Reason"}},
-		{ModAction{Kind: "unban"}, "Member unbanned", ColorGreen, []string{"Member", "Moderator", "Reason"}},
-		{ModAction{Kind: "kick"}, "Member kicked", ColorOrange, []string{"Member", "Moderator", "Reason"}},
-		{ModAction{Kind: "timeout", Until: &until}, "Member timed out", ColorOrange, []string{"Member", "Moderator", "Reason", "Until"}},
-		{ModAction{Kind: "untimeout"}, "Timeout removed", ColorGreen, []string{"Member", "Moderator", "Reason"}},
+		{"ban", ModAction{Kind: "ban", Reason: "spam"}, "Member banned", ColorRed, []string{"Member", "Moderator", "Reason"}},
+		{"unban", ModAction{Kind: "unban"}, "Member unbanned", ColorGreen, []string{"Member", "Moderator", "Reason"}},
+		{"kick", ModAction{Kind: "kick"}, "Member kicked", ColorOrange, []string{"Member", "Moderator", "Reason"}},
+		{
+			"timeout",
+			ModAction{Kind: "timeout", Until: &until},
+			"Member timed out", ColorOrange,
+			[]string{"Member", "Moderator", "Reason", "Until"},
+		},
+		{"untimeout", ModAction{Kind: "untimeout"}, "Timeout removed", ColorGreen, []string{"Member", "Moderator", "Reason"}},
 	}
 	for _, c := range cases {
 		c.action.TargetID, c.action.ModeratorID = 7, 9
-		e := ModActionEmbed(c.action, "t_name")
+		e := ModActionEmbed(c.action, "t_name", at())
 		if e.Title != c.wantTitle || e.Color != c.wantColor || !slices.Equal(fieldNames(e), c.wantFields) {
-			t.Errorf("%s: %q %#x %v", c.action.Kind, e.Title, e.Color, fieldNames(e))
+			t.Errorf("%s: %q %#x %v", c.name, e.Title, e.Color, fieldNames(e))
 		}
+		checkTimestamp(t, c.name, e)
 		member, _ := field(e, "Member")
 		mod, _ := field(e, "Moderator")
 		reason, _ := field(e, "Reason")
@@ -505,21 +534,17 @@ func TestModActionEmbed(t *testing.T) {
 			wantReason = "*(no reason)*"
 		}
 		if member.Value != "<@7> t\\_name (`7`)" || mod.Value != "<@9>" || reason.Value != wantReason {
-			t.Errorf("%s: member %q moderator %q reason %q", c.action.Kind, member.Value, mod.Value, reason.Value)
+			t.Errorf("%s: member %q moderator %q reason %q", c.name, member.Value, mod.Value, reason.Value)
 		}
 	}
-	long := ModActionEmbed(ModAction{Kind: "ban", Reason: strings.Repeat("r", 2000)}, "")
+	long := ModActionEmbed(ModAction{Kind: "ban", Reason: strings.Repeat("r", 2000)}, "", at())
 	if r, _ := field(long, "Reason"); runes(r.Value) > maxFieldValue {
 		t.Errorf("reason is %d runes", runes(r.Value))
 	}
-	if until, _ := field(cases[3].action.embed(t), "Until"); until.Value != "<t:1700000000:f> (<t:1700000000:R>)" {
-		t.Errorf("until = %q", until.Value)
+	timeout := ModActionEmbed(ModAction{Kind: "timeout", Until: &until}, "", at())
+	if u, _ := field(timeout, "Until"); u.Value != "<t:1700000000:f> (<t:1700000000:R>)" {
+		t.Errorf("until = %q", u.Value)
 	}
-}
-
-func (a ModAction) embed(t *testing.T) discord.Embed {
-	t.Helper()
-	return ModActionEmbed(a, "")
 }
 
 func TestChannelsString(t *testing.T) {

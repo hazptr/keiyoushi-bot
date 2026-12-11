@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hazptr/keiyoushi-bot/internal/store"
 	"github.com/hazptr/keiyoushi-bot/internal/testdb"
@@ -50,7 +51,7 @@ func TestUpsertMessage(t *testing.T) {
 	if err := st.UpsertMessage(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := st.GetMessage(ctx, m.MessageID)
+	got, ok, err := st.Message(ctx, m.MessageID)
 	if err != nil || !ok {
 		t.Fatalf("get: ok=%v err=%v", ok, err)
 	}
@@ -70,7 +71,7 @@ func TestUpsertMessage(t *testing.T) {
 	if err = st.UpsertMessage(ctx, upd); err != nil {
 		t.Fatal(err)
 	}
-	got, _, err = st.GetMessage(ctx, m.MessageID)
+	got, _, err = st.Message(ctx, m.MessageID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,15 +86,15 @@ func TestUpsertMessage(t *testing.T) {
 	}
 }
 
-func TestGetMessageMissing(t *testing.T) {
+func TestMessageMissing(t *testing.T) {
 	t.Parallel()
 	st := testdb.Store(t)
-	if _, ok, err := st.GetMessage(t.Context(), 12345); ok || err != nil {
+	if _, ok, err := st.Message(t.Context(), 12345); ok || err != nil {
 		t.Fatalf("missing message: ok=%v err=%v", ok, err)
 	}
 }
 
-func TestGetMessages(t *testing.T) {
+func TestMessages(t *testing.T) {
 	t.Parallel()
 	st := testdb.Store(t)
 	ctx := t.Context()
@@ -108,7 +109,7 @@ func TestGetMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := st.GetMessages(ctx, append(slices.Clone(ids), 999))
+	got, err := st.Messages(ctx, append(slices.Clone(ids), 999))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +121,17 @@ func TestGetMessages(t *testing.T) {
 			t.Errorf("not oldest first: %d before %d", got[i-1].MessageID, got[i].MessageID)
 		}
 	}
-	for _, in := range [][]snowflake.ID{nil, {}, {999}} {
-		got, err := st.GetMessages(ctx, in)
+	for _, c := range []struct {
+		name string
+		ids  []snowflake.ID
+	}{
+		{"nil", nil},
+		{"empty", []snowflake.ID{}},
+		{"unknown only", []snowflake.ID{999}},
+	} {
+		got, err := st.Messages(ctx, c.ids)
 		if err != nil || len(got) != 0 {
-			t.Errorf("GetMessages(%v) = %v, %v; want nothing", in, got, err)
+			t.Errorf("%s: Messages = %v, %v; want nothing", c.name, got, err)
 		}
 	}
 }
@@ -156,7 +164,7 @@ func TestPurgeMessages(t *testing.T) {
 		t.Fatalf("purge: n=%d err=%v, want 2", n, err)
 	}
 	for name, want := range map[string]bool{"older": false, "justolder": false, "atcutoff": true, "newer": true} {
-		if _, ok, err := st.GetMessage(ctx, ids[name]); err != nil || ok != want {
+		if _, ok, err := st.Message(ctx, ids[name]); err != nil || ok != want {
 			t.Errorf("%s: kept=%v err=%v, want kept=%v", name, ok, err, want)
 		}
 	}
@@ -176,16 +184,16 @@ type caseRow struct {
 	extra                  map[string]any
 }
 
-func readCase(t *testing.T, st *store.Store, id int64) caseRow {
-	t.Helper()
+func readCase(tb testing.TB, st *store.Store, id int64) caseRow {
+	tb.Helper()
 	var r caseRow
-	err := st.Pool.QueryRow(t.Context(), `
+	err := st.Pool.QueryRow(tb.Context(), `
 		SELECT number, action, source, target_id, moderator_id, reason, expires_at, log_channel_id, log_message_id, active, extra
 		FROM cases WHERE id = $1`, id).
 		Scan(&r.number, &r.action, &r.source, &r.target, &r.moderator, &r.reason, &r.expires, &r.logChannel, &r.logMessage,
 			&r.active, &r.extra)
 	if err != nil {
-		t.Fatalf("read case %d: %v", id, err)
+		tb.Fatalf("read case %d: %v", id, err)
 	}
 	return r
 }
@@ -230,12 +238,15 @@ func TestCreateCaseRejectedLeavesNoGap(t *testing.T) {
 	t.Parallel()
 	st := testdb.Store(t)
 	ctx := t.Context()
-	for _, bad := range []store.Case{
-		{GuildID: 1, Action: "explode", TargetID: 5, ModeratorID: 6},
-		{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "nowhere"},
+	for _, c := range []struct {
+		name string
+		bad  store.Case
+	}{
+		{"unknown action", store.Case{GuildID: 1, Action: "explode", TargetID: 5, ModeratorID: 6}},
+		{"unknown source", store.Case{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "nowhere"}},
 	} {
-		if _, _, err := st.CreateCase(ctx, bad); err == nil {
-			t.Errorf("%+v: want a check constraint error", bad)
+		if id, n, err := st.CreateCase(ctx, c.bad); err == nil || id != 0 || n != 0 {
+			t.Errorf("%s: id=%d n=%d err=%v, want 0, 0 and a check constraint error", c.name, id, n, err)
 		}
 	}
 	// The counter increment rolled back with the failed insert.
@@ -322,15 +333,13 @@ func TestRecordHoneypotHit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hits []hit
-	for rows.Next() {
+	// CollectRows closes rows on every path, including a failed scan.
+	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
 		var h hit
-		if err := rows.Scan(&h.tag, &h.content, &h.action, &h.atts, &h.shadow, &h.errText, &h.caseID); err != nil {
-			t.Fatal(err)
-		}
-		hits = append(hits, h)
-	}
-	if err := rows.Err(); err != nil {
+		scanErr := row.Scan(&h.tag, &h.content, &h.action, &h.atts, &h.shadow, &h.errText, &h.caseID)
+		return h, scanErr
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(hits) != 2 {

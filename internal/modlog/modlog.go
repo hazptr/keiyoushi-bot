@@ -52,27 +52,27 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Service {
 
 // Post sends a log message to channelID; a zero channel is a no-op. Unless mc sets
 // AllowedMentions, the post pings nobody.
-func Post(r rest.Rest, channelID snowflake.ID, mc discord.MessageCreate) (*discord.Message, error) {
+func Post(ctx context.Context, r rest.Rest, channelID snowflake.ID, mc discord.MessageCreate) (*discord.Message, error) {
 	if channelID == 0 {
 		return nil, nil //nolint:nilnil // a zero channel means this log is off; callers ignore the message
 	}
 	if mc.AllowedMentions == nil {
 		mc.AllowedMentions = &discord.AllowedMentions{}
 	}
-	msg, err := r.CreateMessage(channelID, mc)
+	msg, err := r.CreateMessage(channelID, mc, rest.WithCtx(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("post to channel %d: %w", channelID, err)
 	}
 	return msg, nil
 }
 
-func (s *Service) post(c *bot.Client, channelID snowflake.ID, embeds ...discord.Embed) {
+func (s *Service) post(ctx context.Context, c *bot.Client, channelID snowflake.ID, embeds ...discord.Embed) {
 	if channelID == 0 || len(embeds) == 0 {
 		return
 	}
 	for chunk := range slices.Chunk(embeds, 10) {
-		if _, err := Post(c.Rest, channelID, discord.NewMessageCreate().WithEmbeds(chunk...)); err != nil {
-			s.log.Error("post log", slog.Uint64("channel", uint64(channelID)), slog.Any("err", err))
+		if _, err := Post(ctx, c.Rest, channelID, discord.NewMessageCreate().WithEmbeds(chunk...)); err != nil {
+			s.log.ErrorContext(ctx, "post log", slog.Uint64("channel", uint64(channelID)), slog.Any("err", err))
 		}
 	}
 }
@@ -81,55 +81,47 @@ func (s *Service) messageLogged(channelID snowflake.ID) bool {
 	return !slices.Contains(s.cfg.Channels.all(), channelID) && !slices.Contains(s.cfg.IgnoredChannels, channelID)
 }
 
-// eventGuild returns the guild of the events the service handles, and false for others.
-func eventGuild(ev bot.Event) (snowflake.ID, bool) {
-	switch e := ev.(type) {
-	case *events.GuildMessageCreate:
-		return e.GuildID, true
-	case *events.GuildMessageUpdate:
-		return e.GuildID, true
-	case *events.GuildMessageDelete:
-		return e.GuildID, true
-	case *gwext.GuildMessageDeleteBulk:
-		return e.GuildID, true
-	case *events.GuildMemberJoin:
-		return e.GuildID, true
-	case *events.GuildMemberLeave:
-		return e.GuildID, true
-	case *events.GuildMemberUpdate:
-		return e.GuildID, true
-	case *events.GuildAuditLogEntryCreate:
-		return e.GuildID, true
-	default:
-		return 0, false
-	}
-}
-
 // OnEvent implements bot.EventListener.
 func (s *Service) OnEvent(ev bot.Event) {
-	if g, ok := eventGuild(ev); !ok || g != s.cfg.GuildID {
+	guildID, handle := s.route(ev)
+	if handle == nil || guildID != s.cfg.GuildID {
 		return
 	}
 	// disgo hands listeners no context; each event gets its own bounded one.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	handle(ctx)
+}
+
+// route returns the guild of an event the service handles and the handler for it, or a nil
+// handler for other events. One switch decides both, so a handled event can't be dropped by
+// a guild check that doesn't know it.
+func (s *Service) route(ev bot.Event) (snowflake.ID, func(context.Context)) {
 	switch e := ev.(type) {
 	case *events.GuildMessageCreate:
-		s.cache(ctx, &e.Message, e.GuildID)
+		return e.GuildID, func(ctx context.Context) { s.cache(ctx, &e.Message, e.GuildID) }
 	case *events.GuildMessageUpdate:
-		s.onEdit(ctx, e)
+		return e.GuildID, func(ctx context.Context) { s.onEdit(ctx, e) }
 	case *events.GuildMessageDelete:
-		s.onDelete(ctx, e)
+		return e.GuildID, func(ctx context.Context) { s.onDelete(ctx, e) }
 	case *gwext.GuildMessageDeleteBulk:
-		s.onBulkDelete(ctx, e)
+		return e.GuildID, func(ctx context.Context) { s.onBulkDelete(ctx, e) }
 	case *events.GuildMemberJoin:
-		s.post(e.Client(), s.cfg.Channels.Members, JoinEmbed(e.Member.User, time.Now()))
+		return e.GuildID, func(ctx context.Context) {
+			s.post(ctx, e.Client(), s.cfg.Channels.Members, JoinEmbed(e.Member.User, time.Now()))
+		}
 	case *events.GuildMemberLeave:
-		s.post(e.Client(), s.cfg.Channels.Members, LeaveEmbed(e.User, e.Member, time.Now()))
+		return e.GuildID, func(ctx context.Context) {
+			s.post(ctx, e.Client(), s.cfg.Channels.Members, LeaveEmbed(e.User, e.Member, time.Now()))
+		}
 	case *events.GuildMemberUpdate:
-		s.post(e.Client(), s.cfg.Channels.MemberUpdates, MemberUpdateEmbeds(e.OldMember, e.Member)...)
+		return e.GuildID, func(ctx context.Context) {
+			s.post(ctx, e.Client(), s.cfg.Channels.MemberUpdates, MemberUpdateEmbeds(e.OldMember, e.Member, time.Now())...)
+		}
 	case *events.GuildAuditLogEntryCreate:
-		s.onAudit(e)
+		return e.GuildID, func(ctx context.Context) { s.onAudit(ctx, e) }
+	default:
+		return 0, nil
 	}
 }
 
@@ -168,8 +160,8 @@ func (s *Service) cache(ctx context.Context, m *discord.Message, guildID snowfla
 }
 
 func (s *Service) onEdit(ctx context.Context, e *events.GuildMessageUpdate) {
-	now := toCached(&e.Message, e.GuildID)
-	old, ok, err := s.store.GetMessage(ctx, e.MessageID)
+	cur := toCached(&e.Message, e.GuildID)
+	old, ok, err := s.store.Message(ctx, e.MessageID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "read cached message", slog.Any("err", err))
 	}
@@ -179,18 +171,18 @@ func (s *Service) onEdit(ctx context.Context, e *events.GuildMessageUpdate) {
 	}
 	var oldPtr *store.CachedMessage
 	if ok {
-		if old.Content == now.Content {
+		if old.Content == cur.Content {
 			return // embed unfurl, pin, ...: no text change
 		}
 		oldPtr = &old
 	} else if e.Message.EditedTimestamp == nil {
 		return
 	}
-	s.post(e.Client(), s.cfg.Channels.Messages, EditEmbed(oldPtr, now, e.Message.JumpURL()))
+	s.post(ctx, e.Client(), s.cfg.Channels.Messages, EditEmbed(oldPtr, cur, e.Message.JumpURL(), time.Now()))
 }
 
 func (s *Service) onDelete(ctx context.Context, e *events.GuildMessageDelete) {
-	m, ok, err := s.store.GetMessage(ctx, e.MessageID)
+	m, ok, err := s.store.Message(ctx, e.MessageID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "read cached message", slog.Any("err", err))
 	}
@@ -201,23 +193,23 @@ func (s *Service) onDelete(ctx context.Context, e *events.GuildMessageDelete) {
 	if ok {
 		mp = &m
 	}
-	s.post(e.Client(), s.cfg.Channels.Messages, DeleteEmbed(mp, e.ChannelID, e.MessageID))
+	s.post(ctx, e.Client(), s.cfg.Channels.Messages, DeleteEmbed(mp, e.ChannelID, e.MessageID, time.Now()))
 }
 
 func (s *Service) onBulkDelete(ctx context.Context, e *gwext.GuildMessageDeleteBulk) {
 	if !s.messageLogged(e.ChannelID) || s.cfg.Channels.Messages == 0 {
 		return
 	}
-	cached, err := s.store.GetMessages(ctx, e.MessageIDs)
+	cached, err := s.store.Messages(ctx, e.MessageIDs)
 	if err != nil {
 		s.log.ErrorContext(ctx, "read cached messages", slog.Any("err", err))
 	}
-	if _, err := Post(e.Client().Rest, s.cfg.Channels.Messages, BulkDeleteMessage(e.ChannelID, e.MessageIDs, cached)); err != nil {
+	if _, err := Post(ctx, e.Client().Rest, s.cfg.Channels.Messages, BulkDeleteMessage(e.ChannelID, e.MessageIDs, cached, time.Now())); err != nil {
 		s.log.ErrorContext(ctx, "post bulk delete log", slog.Any("err", err))
 	}
 }
 
-func (s *Service) onAudit(e *events.GuildAuditLogEntryCreate) {
+func (s *Service) onAudit(ctx context.Context, e *events.GuildAuditLogEntryCreate) {
 	a, ok := ParseAuditEntry(e.AuditLogEntry)
 	if !ok {
 		return
@@ -226,7 +218,7 @@ func (s *Service) onAudit(e *events.GuildAuditLogEntryCreate) {
 	if m, ok := e.Client().Caches.Member(e.GuildID, a.TargetID); ok {
 		name = m.User.Username
 	}
-	s.post(e.Client(), s.cfg.Channels.Mod, ModActionEmbed(a, name))
+	s.post(ctx, e.Client(), s.cfg.Channels.Mod, ModActionEmbed(a, name, time.Now()))
 }
 
 // RunPurge deletes cached messages older than the TTL every interval until ctx ends.

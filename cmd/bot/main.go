@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -113,7 +114,10 @@ func run() error {
 		return fmt.Errorf("open gateway: %w", err)
 	}
 
-	go ml.RunPurge(ctx, time.Hour)
+	// Deferred after st.Close, so it runs first: the purge job stops before the pool closes.
+	var jobs sync.WaitGroup
+	defer jobs.Wait()
+	jobs.Go(func() { ml.RunPurge(ctx, time.Hour) })
 
 	log.Info("running")
 	<-ctx.Done()

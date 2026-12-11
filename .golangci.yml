@@ -15,6 +15,7 @@ linters:
     - staticcheck
     - unused
     - bodyclose
+    - containedctx
     - contextcheck
     - errorlint
     - exhaustive
@@ -22,6 +23,7 @@ linters:
     - nilerr
     - nilnil
     - noctx
+    - sqlclosecheck
     - wrapcheck
     # Style and readability
     - gocritic
@@ -45,6 +47,7 @@ linters:
     - gocognit
     - nestif
     # Tests
+    - paralleltest
     - thelper
     - tparallel
     # Lint hygiene
@@ -60,6 +63,8 @@ linters:
       check-type-assertions: true
 
     exhaustive:
+      # A default case counts as handling the rest: switches over Discord's enums (audit log
+      # events, ~70 values) pick out the few the bot acts on. ADR 0002 lists this deviation.
       default-signifies-exhaustive: true
 
     gocritic:
@@ -83,6 +88,12 @@ linters:
         - name: increment-decrement
         - name: indent-error-flow
         - name: package-comments
+        # Grab-bag package names (util, common, helpers, shared, misc, types, ...): shared code goes in
+        # small packages named for what they provide (docs/code-standard.md).
+        - name: package-naming
+          arguments:
+            - checkExtraBadName: true
+              userDefinedBadNames: [helper, lib, base]
         - name: range
         - name: receiver-naming
         - name: redefines-builtin-id
@@ -95,9 +106,11 @@ linters:
         - name: var-naming
 
     wrapcheck:
-      # Errors from our own packages already carry context.
+      # Packages listed here wrap every error they return, so callers may pass them on as is.
+      # Interfaces count by the package that declares them: a consumer-side interface in a feature
+      # package is not listed, so errors through it (Discord REST, a store adapter) get wrapped.
       ignore-package-globs:
-        - github.com/hazptr/keiyoushi-bot/*
+        - github.com/hazptr/keiyoushi-bot/internal/store
       ignore-sigs:
         - .Errorf(
         - errors.New(
@@ -138,11 +151,22 @@ linters:
               desc: use log/slog through the injected logger
             - pkg: github.com/stretchr/testify
               desc: use the standard testing package (see docs/code-standard.md)
-        internal-no-cmd:
+        # Layers (docs/architecture.md#layers): feature packages may import shared packages, never
+        # each other; shared packages never import a feature. Every feature package is denied to all
+        # of internal/, which enforces both. A new feature package adds a deny entry here.
+        features-independent:
+          list-mode: lax
           files: ["**/internal/**"]
           deny:
-            - pkg: github.com/hazptr/keiyoushi-bot/cmd
-              desc: internal packages must not depend on the binary
+            - pkg: github.com/hazptr/keiyoushi-bot/internal/antispam$
+              desc: features don't import each other; move shared code to a shared package
+        # The one documented exception until slice 0b: antispam uses modlog's embed and posting helpers.
+        modlog-helpers-antispam-only:
+          list-mode: lax
+          files: ["**/internal/**", "!**/internal/antispam/**"]
+          deny:
+            - pkg: github.com/hazptr/keiyoushi-bot/internal/modlog$
+              desc: features don't import each other; only antispam uses modlog's helpers until slice 0b
 
     cyclop:
       max-complexity: 15
@@ -160,11 +184,10 @@ linters:
 
   exclusions:
     warn-unused: true
-    presets: [std-error-handling]
     rules:
       # Table-driven tests are long by design; complexity caps target production code.
       - path: _test\.go
-        linters: [funlen, gocognit, cyclop, maintidx, wrapcheck, gosec, unparam]
+        linters: [funlen, gocognit, cyclop, wrapcheck, gosec, unparam]
 
 formatters:
   enable:

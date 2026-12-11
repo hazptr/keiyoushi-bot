@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -47,9 +48,13 @@ func Open(ctx context.Context, url string) (*Store, error) {
 }
 
 // Migrate applies all pending embedded migrations.
-func (s *Store) Migrate(ctx context.Context, log *slog.Logger) error {
+func (s *Store) Migrate(ctx context.Context, log *slog.Logger) (err error) {
 	db := stdlib.OpenDBFromPool(s.Pool)
-	defer db.Close()
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close migration handle: %w", cerr))
+		}
+	}()
 	fsys, err := fs.Sub(migrations, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations dir: %w", err)

@@ -18,23 +18,42 @@ On start, `cmd/bot/main.go`:
    connect); disgo's message cache is off, `modlog` keeps its own in Postgres;
 7. registers the slash commands as guild commands for `GUILD_ID` (overwriting the set there);
 8. opens the gateway and starts the hourly message-cache purge;
-9. runs until SIGINT or SIGTERM, then closes the gateway (10 s budget) and the database pool.
+9. runs until SIGINT or SIGTERM, then waits for the purge job to stop, closes the gateway (10 s budget)
+   and closes the database pool.
 
 ## Packages
 
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/bot` | Config from the environment, wiring, process lifecycle, `/status` command. The only place that knows every feature. | everything below |
-| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)). `decide.go` is pure logic; `antispam.go` is the event listener and side effects. | `store`, `modlog` (embed helpers, `Post`) |
+| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)). `decide.go` is pure logic; `antispam.go` is the event listener and side effects. | `store`, `modlog` (embed helpers, `Post`: the one allowed exception, see [Layers](#layers)) |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)). `embeds.go` builds embeds (pure); `modlog.go` handles events and the purge job. | `store`, `gwext` |
 | `internal/store` | The pgx pool, embedded migrations, and the queries used so far. | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
 | `internal/testdb` | Test helper: an isolated, migrated schema per test. Imported by tests only. | `store` |
 
-Rules (enforced where a linter can, see [code-standard.md](code-standard.md)): `internal/...` never
-imports `cmd/...`; features don't import each other except for shared helpers (today `antispam` uses
-`modlog`'s embed and posting helpers); pure decision logic lives apart from code that calls Discord or
-the database so it can be table-tested.
+Pure decision logic lives apart from code that calls Discord or the database, so it can be
+table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) and do no I/O.
+
+## Layers
+
+Packages under `internal/` are in one of two layers:
+
+- **Feature packages** (`antispam`, `modlog`; later `mod`, `tags`, …) each own one feature: its
+  listeners, commands, jobs and decision logic.
+- **Shared packages** (`store`, `gwext`, `testdb`; later small helper packages such as a `discordfmt`
+  for escaping and truncation) hold what more than one feature needs. Each is named for what it
+  provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
+
+A feature may import shared packages, never another feature. A shared package never imports a feature.
+`cmd/bot` sits above both and is the only place that knows every feature. depguard enforces this
+(`.golangci.yml`, rule `features-independent`); a new feature package adds itself to that rule's deny
+list. When two features need the same code, it moves down into a shared package rather than one feature
+importing the other.
+
+One exception remains from slice 1: `antispam` imports `modlog` for its embed and posting helpers
+(`Post`, `Quote`, `Truncate`, the colours). It is allowed by name (rule `modlog-helpers-antispam-only`)
+until slice 0b moves those helpers into a shared package; that ADR settles the exact package set.
 
 **Coming in slice 0b:** a `Module` interface (name, slash commands, event listeners, background jobs,
 health) that each feature package implements, Discord REST behind small consumer-side interfaces so
@@ -59,8 +78,9 @@ bounded one per event (30 s in `modlog`, 1 min in `antispam`).
 ## Database
 
 Postgres 17, accessed with pgx v5. The schema lives in `internal/store/migrations/*.sql`, embedded in the
-binary and applied with goose at start; a migration is never edited after it reaches `main`, a change is
-a new numbered file. Snowflakes are stored as `BIGINT`.
+binary and applied with goose at start. A migration is never edited once it has been deployed; a change
+is then a new numbered file. Until the first deployment, `00001_init.sql` is still edited in place.
+Snowflakes are stored as `BIGINT`.
 
 Migration `00001_init.sql` creates the tables for the whole plan up front:
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +58,65 @@ func TestLoadConfigLogChannelFallback(t *testing.T) {
 	}
 }
 
+// TestLoadConfigErrors covers every validation path: each row breaks one variable and
+// expects exactly one error naming it.
 func TestLoadConfigErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		set  map[string]string // "" deletes the variable
+		key  string            // the error names it
+	}{
+		{"token missing", map[string]string{"DISCORD_TOKEN": ""}, "DISCORD_TOKEN"},
+		{"database URL missing", map[string]string{"DATABASE_URL": ""}, "DATABASE_URL"},
+		{"guild missing", map[string]string{"GUILD_ID": ""}, "GUILD_ID"},
+		{"guild not a number", map[string]string{"GUILD_ID": "abc"}, "GUILD_ID"},
+		{"honeypot channel not a number", map[string]string{"HONEYPOT_CHANNEL_ID": "#spam"}, "HONEYPOT_CHANNEL_ID"},
+		{"alert role not a number", map[string]string{"ANTISPAM_ALERT_ROLE_ID": "mods"}, "ANTISPAM_ALERT_ROLE_ID"},
+		{"fallback log channel not a number", map[string]string{"LOG_CHANNEL_ID": "x"}, "LOG_CHANNEL_ID"},
+		{"category log channel not a number", map[string]string{"LOG_CHANNEL_MOD": "x"}, "LOG_CHANNEL_MOD"},
+		{"bad entry in staff roles", map[string]string{"STAFF_ROLE_IDS": "1, x 3"}, "STAFF_ROLE_IDS"},
+		{"bad entry in ignored channels", map[string]string{"LOG_IGNORED_CHANNEL_IDS": "1,-2"}, "LOG_IGNORED_CHANNEL_IDS"},
+		{"boolean", map[string]string{"SHADOW_MODE": "maybe"}, "SHADOW_MODE"},
+		{"integer", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "ten"}, "DUPLICATE_MIN_TEXT_LENGTH"},
+		{"integer, not whole", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "1.5"}, "DUPLICATE_MIN_TEXT_LENGTH"},
+		{"duration", map[string]string{"MESSAGE_CACHE_TTL": "7d"}, "MESSAGE_CACHE_TTL"},
+		{"duration, window", map[string]string{"DUPLICATE_WINDOW": "30"}, "DUPLICATE_WINDOW"},
+		{"honeypot action", map[string]string{"HONEYPOT_ACTION": "kick"}, "HONEYPOT_ACTION"},
+		{"log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
+		{"log format", map[string]string{"LOG_FORMAT": "xml"}, "LOG_FORMAT"},
+		{"honeypot delete span negative", map[string]string{"HONEYPOT_DELETE_MESSAGES": "-1s"}, "HONEYPOT_DELETE_MESSAGES"},
+		{"honeypot delete span over 7 days", map[string]string{"HONEYPOT_DELETE_MESSAGES": "168h1s"}, "HONEYPOT_DELETE_MESSAGES"},
+		{"duplicate channels below 2", map[string]string{"DUPLICATE_CHANNELS": "1"}, "DUPLICATE_CHANNELS"},
+		{"duplicate timeout zero", map[string]string{"DUPLICATE_TIMEOUT": "0s"}, "DUPLICATE_TIMEOUT"},
+		{"duplicate timeout under 1s", map[string]string{"DUPLICATE_TIMEOUT": "999ms"}, "DUPLICATE_TIMEOUT"},
+		{"duplicate timeout over 28 days", map[string]string{"DUPLICATE_TIMEOUT": "672h1s"}, "DUPLICATE_TIMEOUT"},
+	}
+	for _, c := range cases {
+		m := base()
+		for k, v := range c.set {
+			if v == "" {
+				delete(m, k)
+				continue
+			}
+			m[k] = v
+		}
+		_, err := LoadConfig(env(m))
+		if err == nil {
+			t.Errorf("%s: no error", c.name)
+			continue
+		}
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) || len(joined.Unwrap()) != 1 {
+			t.Errorf("%s: want exactly one error, got %v", c.name, err)
+		}
+		if !strings.Contains(err.Error(), c.key) {
+			t.Errorf("%s: error does not name %s: %v", c.name, c.key, err)
+		}
+	}
+}
+
+func TestLoadConfigAllErrorsAtOnce(t *testing.T) {
 	t.Parallel()
 	m := base()
 	delete(m, "DISCORD_TOKEN")
@@ -70,6 +130,30 @@ func TestLoadConfigErrors(t *testing.T) {
 	for _, want := range []string{"DISCORD_TOKEN", "GUILD_ID", "HONEYPOT_ACTION", "DUPLICATE_TIMEOUT"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s: %v", want, err)
+		}
+	}
+}
+
+// TestLoadConfigLimits checks that the documented limits themselves are accepted.
+func TestLoadConfigLimits(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		set  map[string]string
+	}{
+		{"no deleted history", map[string]string{"HONEYPOT_DELETE_MESSAGES": "0"}},
+		{"7 days of history", map[string]string{"HONEYPOT_DELETE_MESSAGES": "168h"}},
+		{"shortest timeout", map[string]string{"DUPLICATE_TIMEOUT": "1s"}},
+		{"longest timeout", map[string]string{"DUPLICATE_TIMEOUT": "672h"}},
+		{"two channels", map[string]string{"DUPLICATE_CHANNELS": "2"}},
+		{"text log format, debug level", map[string]string{"LOG_FORMAT": "text", "LOG_LEVEL": "DEBUG"}},
+		{"padded values", map[string]string{"SHADOW_MODE": " 0 ", "STAFF_ROLE_IDS": " 1 ,2 "}},
+	}
+	for _, c := range cases {
+		m := base()
+		maps.Copy(m, c.set)
+		if _, err := LoadConfig(env(m)); err != nil {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 }
