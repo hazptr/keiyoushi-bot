@@ -4,11 +4,11 @@ Discord bot for the keiyoushi server. It replaces Honeypot, Carl-bot (a slim set
 
 This slice has:
 
-- **Anti-spam.** Honeypot channel: a non-staff message there gets the author banned with 1 h of their
+- **Anti-spam** ([docs/antispam.md](docs/antispam.md)). Honeypot channel: a non-staff message there gets the author banned with 1 h of their
   messages deleted (or softbanned). Each hit is recorded and posted to the mod log with its content.
   Cross-channel duplicates: the same normalised text or the same attachment posted in 3 or more channels
   within 30 s gets the author timed out, every copy deleted and the mods alerted.
-- **Logging.** Message edits, deletes and bulk deletes (from its own Postgres message cache, kept 7 days),
+- **Logging** ([docs/logging.md](docs/logging.md)). Message edits, deletes and bulk deletes (from its own Postgres message cache, kept 7 days),
   joins and leaves, nickname, role and server avatar changes, and bans, unbans, kicks and timeouts read
   from the audit log, which shows the moderator and reason.
 - **Shadow mode** (`SHADOW_MODE=true`, the default). Anti-spam posts `[shadow] would ...` alerts and takes
@@ -43,12 +43,10 @@ already in the schema.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill it in. Every variable is documented there. You need at least
-`DISCORD_TOKEN`, `GUILD_ID` and `POSTGRES_PASSWORD`, plus the log channels, `STAFF_ROLE_IDS` and
-`HONEYPOT_CHANNEL_ID` for the features to do anything. To get IDs, turn on Developer Mode in Discord
-and right-click → Copy ID.
-
-Keep `POSTGRES_PASSWORD` to letters and digits, because `compose.yaml` puts it into a URL as-is.
+Copy `.env.example` to `.env` and fill it in. You need at least `DISCORD_TOKEN`, `GUILD_ID` and
+`POSTGRES_PASSWORD` (letters and digits only), plus the log channels, `STAFF_ROLE_IDS` and
+`HONEYPOT_CHANNEL_ID` for the features to do anything. To get IDs, turn on Developer Mode in Discord and
+right-click → Copy ID. Every variable, its default and its limits: [docs/configuration.md](docs/configuration.md).
 
 ## Running
 
@@ -73,22 +71,22 @@ repo directory):
 
 To restore: `docker compose exec -T postgres pg_restore -U kbot -d kbot --clean < backups/kbot-YYYY-MM-DD.dump`.
 
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): process, packages, event flow, database, adding a feature
+- [docs/configuration.md](docs/configuration.md): every environment variable
+- [docs/antispam.md](docs/antispam.md) and [docs/logging.md](docs/logging.md): what slice 1 does, exactly
+- [docs/development.md](docs/development.md): setup, make targets, testing, hooks, commits
+- [docs/code-standard.md](docs/code-standard.md): the code standard every change meets
+- [docs/adr/](docs/adr/README.md): architecture decisions
+
 ## Development
 
-Needs Go 1.27 (`GOTOOLCHAIN=auto` fetches it).
-
 ```sh
-go vet ./...
-go test ./...
-docker build -t keiyoushi-bot .
+make hooks     # once: pre-commit format and lint
+make lint      # format check, go vet, golangci-lint
+make test-db   # all tests, with a throwaway Postgres container
+make docker
 ```
 
-Layout:
-
-```
-cmd/bot/            main, config (env), wiring, /status
-internal/store/     pgx pool, goose migrations (migrations/*.sql, embedded), queries
-internal/antispam/  honeypot + duplicate detector (decision logic in decide.go, pure and tested)
-internal/modlog/    message cache, log embeds (embeds.go, pure and tested), purge job
-internal/gwext/     dispatches one bulk-delete event instead of disgo's per-message deletes
-```
+Details in [docs/development.md](docs/development.md).

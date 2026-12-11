@@ -1,0 +1,58 @@
+# kei-kun (keiyoushi-bot)
+
+The keiyoushi Discord bot: replaces Carl-bot (slim set), Amari and Honeypot. Go + disgo, Postgres
+(pgx, goose), one binary in Docker. Overview and quick start: `README.md`; everything else is in `docs/`:
+architecture, development, configuration, code standard, one page per feature, ADRs.
+
+## Before any feature or fix
+
+- Do the architecture check (`docs/development.md#architecture-check`, against `docs/architecture.md`):
+  which module owns it, which seams and shared types it uses, whether it needs anything new from core.
+- If an architecture change would make it cleaner, stop. Don't work around it inside the feature and
+  don't make it yourself: write a proposal as an ADR (`docs/adr/README.md`) and send it up the chain
+  (whoever assigned the work, then the maintainer). Code that depends on it waits for the decision.
+- State the result in the branch description: `Architecture check: fits as-is` or `needs ADR NNNN`.
+
+## Scope and done
+
+One narrow slice per branch. Done means: unit tests for the logic, integration tests against Postgres
+for anything touching the DB (`internal/testdb`), `docs/<feature>.md` and `docs/configuration.md` /
+`.env.example` updated, `make fmt lint test-db` clean, CI green.
+
+## Code standard
+
+`docs/code-standard.md` is binding; `make lint` enforces most of it. The key rules:
+
+- No globals or package-level mutable state; no `init`.
+- Constructor injection: dependencies come in through `New(...)`.
+- Interfaces are declared by the consumer, with only the methods it uses.
+- Logging is `log/slog` through the injected logger, static messages, snake_case attributes; never `fmt.Print`/`log`.
+- Errors are wrapped with `%w` and context, never swallowed; no `(nil, nil)`.
+- `ctx` is the first parameter of anything doing I/O; no `context.Background()` below entry points.
+- Every goroutine has an owner and a way to stop.
+- A `//nolint` names one linter and gives a reason; fix findings rather than silence them.
+
+## Commands
+
+```sh
+make fmt       # gofumpt + gci
+make lint      # format check, go vet, golangci-lint (pinned)
+make test      # unit tests, -race (DB tests skip)
+make test-db   # all tests against a throwaway postgres:17 container
+make docker    # production image
+make hooks     # once per clone: pre-commit format + lint
+```
+
+## Containers
+
+Clean up after yourself: `make test-db` starts its own Postgres container and removes it, and anything
+else you start for testing is removed when you're done. Leave containers, images and volumes you
+didn't create alone.
+
+## Git
+
+- Commits are SSH-signed (global git config), authored as the maintainer.
+- One-line, imperative subjects that say what the change is; no issue numbers, no AI attribution or
+  co-author trailers.
+- One or two commits per slice (the change, optionally a clean-up). Push the branch; don't merge to
+  `main` or open PRs unless asked.

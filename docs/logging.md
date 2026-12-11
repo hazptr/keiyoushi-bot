@@ -1,0 +1,120 @@
+# Event logging
+
+Package `internal/modlog`. Replaces Carl-bot's logging. It keeps its own message cache in Postgres and
+posts embeds to per-category log channels. Embed builders are in `embeds.go` (pure, unit-tested); event
+handling is in `modlog.go`.
+
+Only events from `GUILD_ID` are handled. Log posts never ping anyone (allowed mentions are empty).
+
+## Categories
+
+| Category | Channel variable | Logged |
+|---|---|---|
+| Messages | `LOG_CHANNEL_MESSAGES` | edits, deletes, bulk deletes |
+| Members | `LOG_CHANNEL_MEMBERS` | joins, leaves |
+| Member updates | `LOG_CHANNEL_MEMBER_UPDATES` | nickname, role and server avatar changes |
+| Mod | `LOG_CHANNEL_MOD` | bans, unbans, kicks, timeouts, timeout removals (and [anti-spam](antispam.md) alerts) |
+
+An empty variable falls back to `LOG_CHANNEL_ID`; a category with neither is off.
+
+## Message cache
+
+Discord sends no content with a delete event, and only the new content with an edit, so the bot stores
+every message it sees in `message_cache`:
+
+- Every new message in the guild is cached: all channels, including ignored and log channels, and bots'
+  messages. Stored: IDs, author username, bot flag, content, attachment metadata (ID, name, URL, proxy URL,
+  size, type), created and edited times.
+- An edit overwrites content, attachments, edited time and author username.
+- A delete leaves the row in place.
+- At start and then every hour, rows created more than `MESSAGE_CACHE_TTL` (default 7 days) ago are
+  deleted. A zero or negative TTL empties the cache on each run, so keep it positive.
+
+Only messages sent while the bot was running are in the cache. Attachment URLs are Discord CDN links and
+expire after a while; the files themselves are not kept.
+
+## Messages
+
+Edits and deletes are not logged in a log channel or a channel in `LOG_IGNORED_CHANNEL_IDS`, nor for
+the bot's own messages (for deletes, only recognised when the message is cached). Bulk deletes follow
+the same channel rules.
+
+**Edit** (yellow, `Message edited`): author, channel, jump link, *Before* and *After* (each a code block
+up to 1024 characters), message ID in the footer. Skipped when the cached text equals the new text
+(link previews unfurling, pins). When the message isn't cached, *Before* reads `(not in cache)`, and the
+update is logged only if Discord marks it as edited.
+
+**Delete** (red, `Message deleted`): author, channel, when it was sent, the text (up to about 3900
+characters) and an *Attachments* field (name, link, size). If the message isn't cached: only the channel
+and the send time (from the message ID), marked `Not in cache`.
+
+**Bulk delete** (red, `Messages bulk deleted`): one post per bulk delete (Discord's purge, a ban with
+message deletion), not one per message. It gives the number deleted and how many were cached, an
+*Authors* field (mentions with counts, most first) and, when any were cached, a transcript file
+`bulk-delete-<channel id>.txt`: one line per message, `[YYYY-MM-DD HH:MM:SS] username (id): text` in UTC
+and oldest first, with indented `attachment: name url` lines. `internal/gwext` replaces disgo's
+handler for this event, which would otherwise report each message as a separate delete.
+
+## Members
+
+**Join** (green, `Member joined`): user, avatar, account creation date. Accounts younger than 7 days turn
+the embed orange with a *New account* field. Bots get a *Bot* field.
+
+**Leave** (grey, `Member left`): user, avatar, and from the member cache, when they joined and their roles.
+Kicks and bans also produce a leave.
+
+## Member updates
+
+Compared with the cached member before the update; nothing is logged if the member wasn't cached. One
+embed (blue) per kind of change, sent together:
+
+- `Nickname changed`: before and after (`(none)` for no nickname).
+- `Roles changed`: *Added* and/or *Removed* role mentions.
+- `Server avatar changed`: the new avatar as thumbnail, or *After* `(removed)`.
+
+## Mod actions
+
+Read from audit log entries (`GUILD_AUDIT_LOG_ENTRY_CREATE`), so they include who did it and why,
+whether done through Discord, another bot or this one:
+
+| Audit entry | Logged as |
+|---|---|
+| Member ban add | `Member banned` (red) |
+| Member ban remove | `Member unbanned` (green) |
+| Member kick | `Member kicked` (orange) |
+| Member update setting a timeout end later than the entry | `Member timed out` (orange), with *Until* |
+| Member update clearing the timeout or setting it in the past | `Timeout removed` (green) |
+
+Each shows the member (username if still in the member cache), the moderator and the reason
+(`(no reason)` if none). Other audit entries are ignored. These posts don't create cases yet (slice 2).
+
+## Shadow mode
+
+Shadow mode does not apply to logging: it logs the same either way. The anti-spam bans and timeouts
+taken in live mode show up here like any other mod action.
+
+## Configuration
+
+`LOG_CHANNEL_ID`, `LOG_CHANNEL_MESSAGES`, `LOG_CHANNEL_MEMBERS`, `LOG_CHANNEL_MEMBER_UPDATES`,
+`LOG_CHANNEL_MOD`, `LOG_IGNORED_CHANNEL_IDS`, `MESSAGE_CACHE_TTL`. See [configuration.md](configuration.md).
+
+## Required permissions and intents
+
+| Needed | For |
+|---|---|
+| View Channel in watched channels | receiving messages for the cache |
+| View Channel, Send Messages, Embed Links, Attach Files in log channels | posts and bulk-delete transcripts |
+| View Audit Log | mod action entries |
+| Message Content intent (privileged) | message text in the cache |
+| Server Members intent (privileged) | joins, leaves, member updates, and the member cache they diff against |
+| Guild Moderation intent | audit log entries |
+
+## Failure behaviour
+
+- Each event is handled in its own goroutine with a 30-second budget. Events are handled concurrently, so
+  an edit or delete arriving right after the create can be processed before the create is cached and be
+  logged as not cached.
+- A cache read failure is logged at error level and the event is logged as if the message weren't cached.
+  A cache write failure is logged; the log post still goes out.
+- A failed post is logged at error level (with the channel) and not retried.
+- A failed purge is logged, except during shutdown; the next run tries again.

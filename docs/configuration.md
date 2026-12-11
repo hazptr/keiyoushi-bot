@@ -1,0 +1,83 @@
+# Configuration
+
+The bot reads its configuration from environment variables once, at start (`cmd/bot/config.go`).
+With compose, they come from `.env` (copy `.env.example`). A change takes effect on the next start
+(`docker compose up -d`).
+
+## Value formats
+
+- Every value is trimmed of surrounding whitespace. An empty value is the same as an unset one and
+  takes the default.
+- **IDs** are Discord snowflakes (Developer Mode, right-click → Copy ID). A value that isn't a number is a
+  start-up error.
+- **ID lists** are separated by commas, spaces or both: `1, 2 3`.
+- **Booleans** accept what Go's `strconv.ParseBool` accepts: `1 t T TRUE true True` and `0 f F FALSE false False`.
+- **Durations** use Go's syntax: `30s`, `90m`, `1h30m`, `168h`. There is no `d` unit; a week is `168h`.
+
+Every invalid value is reported at once and the bot exits with status 1 before connecting to anything.
+
+## Required
+
+| Variable | Description |
+|---|---|
+| `DISCORD_TOKEN` | Bot token (Developer Portal → Bot → Reset Token). |
+| `GUILD_ID` | The server the bot serves. Slash commands are registered as guild commands here; events from any other guild are ignored. |
+| `DATABASE_URL` | Postgres connection URL, e.g. `postgres://kbot:pw@postgres:5432/kbot?sslmode=disable`. `compose.yaml` builds it from `POSTGRES_PASSWORD`, so set it yourself only when running the binary outside compose. |
+| `POSTGRES_PASSWORD` | Read by `compose.yaml` only (the Postgres container and `DATABASE_URL`). Letters and digits only: it goes into the URL unescaped. |
+
+## Mode and process logging
+
+| Variable | Default | Description |
+|---|---|---|
+| `SHADOW_MODE` | `true` | Anti-spam reports what it would do and does nothing. Unset means on, so a fresh deployment never starts banning by accident. Event logging is unaffected. See [antispam.md](antispam.md#shadow-mode). |
+| `LOG_LEVEL` | `info` | Process log level: `debug`, `info`, `warn`, `error` (case-insensitive; slog offsets such as `info+2` also work). |
+| `LOG_FORMAT` | `json` | Process log format on stdout: `json` or `text`. |
+
+## Staff
+
+| Variable | Default | Description |
+|---|---|---|
+| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages count as staff without one. Anti-spam never acts on staff. |
+
+## Log channels
+
+Each category posts to its own variable, or to `LOG_CHANNEL_ID` when that is empty. A category with
+neither is not logged. See [logging.md](logging.md).
+
+| Variable | Default | Description |
+|---|---|---|
+| `LOG_CHANNEL_ID` | none | Fallback for every category below. |
+| `LOG_CHANNEL_MESSAGES` | `LOG_CHANNEL_ID` | Message edits, deletes and bulk deletes. |
+| `LOG_CHANNEL_MEMBERS` | `LOG_CHANNEL_ID` | Joins and leaves. |
+| `LOG_CHANNEL_MEMBER_UPDATES` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |
+| `LOG_CHANNEL_MOD` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
+| `LOG_IGNORED_CHANNEL_IDS` | none | Channels whose message edits and deletes are not logged. The log channels themselves are always ignored. |
+| `MESSAGE_CACHE_TTL` | `168h` | How long message content stays in the cache that delete and edit logs read from. Not validated: keep it positive (see [logging.md](logging.md#message-cache)). |
+
+## Anti-spam: honeypot
+
+| Variable | Default | Valid | Description |
+|---|---|---|---|
+| `HONEYPOT_CHANNEL_ID` | none (off) | ID | The channel nobody should post in. |
+| `HONEYPOT_ACTION` | `ban` | `ban`, `softban` (any case) | `softban` bans and immediately unbans, which only deletes the author's recent messages. |
+| `HONEYPOT_DELETE_MESSAGES` | `1h` | `0` to `168h` | Message history Discord deletes with the ban. With `softban` and `0`, the softban deletes nothing and amounts to a kick. |
+
+## Anti-spam: cross-channel duplicates
+
+| Variable | Default | Valid | Description |
+|---|---|---|---|
+| `DUPLICATE_CHANNELS` | `3` | ≥ 2 | Distinct channels the same content must reach to trigger. |
+| `DUPLICATE_WINDOW` | `30s` | not validated; keep it positive | How far back copies count. |
+| `DUPLICATE_MIN_TEXT_LENGTH` | `10` | not validated | Normalised texts shorter than this many characters are ignored. Attachments always count. |
+| `DUPLICATE_TIMEOUT` | `1h` | `1s` to `672h` | Length of the timeout (Discord's maximum is 28 days). |
+| `ANTISPAM_ALERT_ROLE_ID` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. |
+
+## Tests only
+
+Read by the test suite, never by the bot. `make test-db` sets them.
+
+| Variable | Description |
+|---|---|
+| `KBOT_TEST_DATABASE_URL` | Postgres server for integration tests. Each test gets its own schema there (`internal/testdb`). Unset: database tests skip. |
+| `KBOT_TEST_DB_REQUIRED` | Non-empty: database tests fail instead of skipping when `KBOT_TEST_DATABASE_URL` is unset. CI sets it. |
+| `KBOT_TEST_PG_IMAGE` | Image `scripts/test-db.sh` runs (default `postgres:17`). |
