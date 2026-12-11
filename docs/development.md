@@ -93,8 +93,15 @@ func TestSomething(t *testing.T) {
 migrations itself. Tests of `internal/store` are in the external package `store_test`, because
 `testdb` imports `store`.
 
-**Discord side effects** (bans, posts) are covered through consumer-side interfaces and fakes once
-slice 0b introduces them; until then keep that code thin and the logic it calls unit-tested.
+**Discord side effects** (bans, posts) are tested with `internal/discordtest`: `discordtest.Rest`
+records every REST call (method, IDs, audit log reason, whether a deadline was set, message and files)
+and fails chosen calls on request (`Fail`, `FailWhere`); `discordtest.Client(r)` is a real `bot.Client`
+around it whose caches hold the bot's own user, so `ID()` works; `GuildMessage`, `MemberJoin`,
+`AuditLogEntry`, … build the events disgo dispatches, and `Slash`/`Interaction` build interactions
+from Discord's JSON with a recording responder. The characterisation tests of `antispam` and `modlog`
+(`honeypot_test.go`, `duplicates_test.go`, `messages_test.go`, `members_test.go`) drive each
+listener's `OnEvent` this way against `testdb`, and pin the REST calls, rows and alerts of every path.
+Both helper packages are test-only (depguard rule `test-only`).
 
 Conventions: table-driven tests, `t.Parallel()` where safe, helpers with `t.Helper()`, fakes over mocks,
 no sleeps. See [code-standard.md](code-standard.md#tests).

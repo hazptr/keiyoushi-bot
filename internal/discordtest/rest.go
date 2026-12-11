@@ -1,0 +1,202 @@
+// Package discordtest gives tests of Discord-facing code a recording REST fake, a real
+// bot.Client around it with seeded caches, and builders for gateway events and interactions.
+// Only tests import it.
+package discordtest
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+)
+
+// REST methods the fake implements, as recorded in Call.Method.
+const (
+	MethodCreateMessage = "CreateMessage"
+	MethodDeleteMessage = "DeleteMessage"
+	MethodAddBan        = "AddBan"
+	MethodDeleteBan     = "DeleteBan"
+	MethodUpdateMember  = "UpdateMember"
+)
+
+// Call is one recorded REST call. Only the fields the method takes are set.
+type Call struct {
+	Method     string
+	GuildID    snowflake.ID
+	ChannelID  snowflake.ID
+	MessageID  snowflake.ID
+	UserID     snowflake.ID
+	DeleteSpan time.Duration
+	// Reason is the decoded audit log reason (rest.WithReason); "" if none.
+	Reason string
+	// HasDeadline reports whether the call carried a context with a deadline (rest.WithCtx).
+	HasDeadline bool
+	// Message is set for CreateMessage; its files are read into Files.
+	Message *discord.MessageCreate
+	Files   []File
+	// Member is set for UpdateMember.
+	Member *discord.MemberUpdate
+}
+
+// File is an uploaded file as the REST call read it.
+type File struct {
+	Name    string
+	Content string
+}
+
+// Rest is a recording fake of rest.Rest. It embeds a nil rest.Rest, so a method it doesn't
+// implement panics: a test that reaches one shows the fake needs it. The zero value is ready to
+// use and safe for concurrent use.
+type Rest struct {
+	rest.Rest
+
+	mu     sync.Mutex
+	calls  []Call
+	fails  []failure
+	nextID snowflake.ID
+}
+
+type failure struct {
+	method string
+	match  func(Call) bool
+	err    error
+}
+
+// Fail makes every later call of method fail with err.
+func (r *Rest) Fail(method string, err error) {
+	r.FailWhere(method, err, nil)
+}
+
+// FailWhere makes later calls of method that match accepts fail with err; a nil match accepts
+// all. The first matching rule wins.
+func (r *Rest) FailWhere(method string, err error, match func(Call) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fails = append(r.fails, failure{method: method, match: match, err: err})
+}
+
+// Calls returns the recorded calls in order, failed ones included.
+func (r *Rest) Calls() []Call {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Call, len(r.calls))
+	copy(out, r.calls)
+	return out
+}
+
+// Methods returns the method names of the recorded calls in order.
+func (r *Rest) Methods() []string {
+	calls := r.Calls()
+	out := make([]string, len(calls))
+	for i := range calls {
+		out[i] = calls[i].Method
+	}
+	return out
+}
+
+// Created returns the recorded CreateMessage calls in order.
+func (r *Rest) Created() []Call {
+	var out []Call
+	for _, c := range r.Calls() {
+		if c.Method == MethodCreateMessage {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// record stores c and returns the injected error for it, if any.
+func (r *Rest) record(c Call, opts []rest.RequestOpt) error {
+	c.Reason, c.HasDeadline = inspect(opts)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, c)
+	for _, f := range r.fails {
+		if f.method == c.Method && (f.match == nil || f.match(c)) {
+			return f.err
+		}
+	}
+	return nil
+}
+
+// CreateMessage records the message and returns it with a new ID.
+func (r *Rest) CreateMessage(channelID snowflake.ID, mc discord.MessageCreate, opts ...rest.RequestOpt,
+) (*discord.Message, error) {
+	c := Call{Method: MethodCreateMessage, ChannelID: channelID, Message: &mc}
+	for _, f := range mc.Files {
+		var b []byte
+		if f.Reader != nil {
+			var err error
+			if b, err = io.ReadAll(f.Reader); err != nil {
+				return nil, err //nolint:wrapcheck // a fake passing on what the reader said
+			}
+		}
+		c.Files = append(c.Files, File{Name: f.Name, Content: string(b)})
+	}
+	if err := r.record(c, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.nextID++
+	id := r.nextID
+	r.mu.Unlock()
+	return &discord.Message{ID: id, ChannelID: channelID, Content: mc.Content, Embeds: mc.Embeds}, nil
+}
+
+// DeleteMessage records the delete.
+func (r *Rest) DeleteMessage(channelID, messageID snowflake.ID, opts ...rest.RequestOpt) error {
+	return r.record(Call{Method: MethodDeleteMessage, ChannelID: channelID, MessageID: messageID}, opts)
+}
+
+// AddBan records the ban.
+func (r *Rest) AddBan(guildID, userID snowflake.ID, deleteSpan time.Duration, opts ...rest.RequestOpt) error {
+	return r.record(Call{Method: MethodAddBan, GuildID: guildID, UserID: userID, DeleteSpan: deleteSpan}, opts)
+}
+
+// DeleteBan records the unban.
+func (r *Rest) DeleteBan(guildID, userID snowflake.ID, opts ...rest.RequestOpt) error {
+	return r.record(Call{Method: MethodDeleteBan, GuildID: guildID, UserID: userID}, opts)
+}
+
+// UpdateMember records the update and returns a member with the user ID.
+func (r *Rest) UpdateMember(guildID, userID snowflake.ID, mu discord.MemberUpdate, opts ...rest.RequestOpt,
+) (*discord.Member, error) {
+	if err := r.record(Call{Method: MethodUpdateMember, GuildID: guildID, UserID: userID, Member: &mu}, opts); err != nil {
+		return nil, err
+	}
+	return &discord.Member{User: discord.User{ID: userID}, GuildID: guildID}, nil
+}
+
+// inspect applies request options to a scratch request config and reads back the audit log
+// reason and whether a context with a deadline was given. disgo's config type is unexported,
+// so this goes through reflection; if disgo changes it, this panics in every test that records
+// a call, which is the loud failure wanted.
+func inspect(opts []rest.RequestOpt) (reason string, hasDeadline bool) {
+	if len(opts) == 0 {
+		return "", false
+	}
+	cfg := reflect.New(reflect.TypeOf(opts[0]).In(0).Elem())
+	rq := &http.Request{Header: http.Header{}, URL: &url.URL{}}
+	cfg.Elem().FieldByName("Request").Set(reflect.ValueOf(rq))
+	for _, opt := range opts {
+		reflect.ValueOf(opt).Call([]reflect.Value{cfg})
+	}
+	if ctx, ok := cfg.Elem().FieldByName("Ctx").Interface().(context.Context); ok && ctx != nil {
+		_, hasDeadline = ctx.Deadline()
+	}
+	// WithReason query-escapes the reason and turns the escaped spaces back into spaces.
+	raw := rq.Header.Get("X-Audit-Log-Reason")
+	reason, err := url.QueryUnescape(strings.ReplaceAll(raw, " ", "+"))
+	if err != nil {
+		reason = raw
+	}
+	return reason, hasDeadline
+}

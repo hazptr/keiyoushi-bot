@@ -160,6 +160,15 @@ linters:
           deny:
             - pkg: github.com/hazptr/kei-kun/internal/antispam$
               desc: features don't import each other; move shared code to a shared package
+        # Test helpers: fakes and throwaway databases never reach the binary.
+        test-only:
+          list-mode: lax
+          files: ["$all", "!$test"]
+          deny:
+            - pkg: github.com/hazptr/kei-kun/internal/discordtest$
+              desc: test-only package; import it from _test.go files
+            - pkg: github.com/hazptr/kei-kun/internal/testdb$
+              desc: test-only package; import it from _test.go files
         # The one documented exception until slice 0b: antispam uses modlog's embed and posting helpers.
         modlog-helpers-antispam-only:
           list-mode: lax

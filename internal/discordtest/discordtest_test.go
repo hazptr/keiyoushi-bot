@@ -1,0 +1,119 @@
+package discordtest_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/hazptr/kei-kun/internal/discordtest"
+)
+
+func TestRestRecordsCalls(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	if err := r.AddBan(1, 2, time.Hour, rest.WithReason("spam + links: 100%"), rest.WithCtx(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteMessage(3, 4); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := r.CreateMessage(5, discord.MessageCreate{
+		Content: "hi",
+		Files:   []*discord.File{discord.NewFile("a.txt", "", strings.NewReader("body"))},
+	}, rest.WithCtx(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.ID == 0 || msg.ChannelID != 5 || msg.Content != "hi" {
+		t.Errorf("created message = %+v", msg)
+	}
+
+	calls := r.Calls()
+	if got, want := r.Methods(), []string{"AddBan", "DeleteMessage", "CreateMessage"}; !slices.Equal(got, want) {
+		t.Fatalf("methods = %v, want %v", got, want)
+	}
+	if c := calls[0]; c.GuildID != 1 || c.UserID != 2 || c.DeleteSpan != time.Hour ||
+		c.Reason != "spam + links: 100%" || !c.HasDeadline {
+		t.Errorf("AddBan call = %+v", c)
+	}
+	if c := calls[1]; c.ChannelID != 3 || c.MessageID != 4 || c.Reason != "" || c.HasDeadline {
+		t.Errorf("DeleteMessage call = %+v", c)
+	}
+	created := r.Created()
+	if len(created) != 1 || created[0].Message.Content != "hi" ||
+		!slices.Equal(created[0].Files, []discordtest.File{{Name: "a.txt", Content: "body"}}) {
+		t.Errorf("created = %+v", created)
+	}
+}
+
+func TestRestFailures(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	errAll, errOne := errors.New("all"), errors.New("one")
+	r.FailWhere(discordtest.MethodDeleteMessage, errOne, func(c discordtest.Call) bool { return c.MessageID == 2 })
+	r.Fail(discordtest.MethodDeleteMessage, errAll)
+
+	tests := []struct {
+		name string
+		id   snowflake.ID
+		want error
+	}{
+		{"first matching rule wins", 2, errOne},
+		{"catch-all rule", 3, errAll},
+	}
+	for _, tt := range tests {
+		if err := r.DeleteMessage(1, tt.id); !errors.Is(err, tt.want) {
+			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
+		}
+	}
+	if _, err := r.UpdateMember(1, 2, discord.MemberUpdate{}); err != nil {
+		t.Errorf("other method failed: %v", err)
+	}
+	if n := len(r.Calls()); n != 3 {
+		t.Errorf("recorded %d calls, want 3 (failed ones too)", n)
+	}
+}
+
+func TestClientKnowsItself(t *testing.T) {
+	t.Parallel()
+	c := discordtest.Client(&discordtest.Rest{})
+	if c.ID() != discordtest.SelfID {
+		t.Errorf("ID() = %d, want %d", c.ID(), discordtest.SelfID)
+	}
+	ev := discordtest.GuildMessage(c, discord.Message{ID: 10, ChannelID: 11, Content: "x"})
+	if ev.GuildID != discordtest.GuildID || ev.ChannelID != 11 || ev.MessageID != 10 || ev.Client() != c {
+		t.Errorf("event = %+v", ev.GenericGuildMessage)
+	}
+}
+
+func TestSlashThroughRouter(t *testing.T) {
+	t.Parallel()
+	c := discordtest.Client(&discordtest.Rest{})
+	mux := handler.New()
+	mux.SlashCommand("/ping", func(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+		return e.CreateMessage(discord.NewMessageCreate().WithContent("pong"))
+	})
+
+	ev, got := discordtest.Slash(c, `{"type":2,"id":"1","application_id":"2","token":"t","guild_id":"3",
+		"channel_id":"4","data":{"type":1,"id":"5","name":"ping"}}`)
+	mux.OnEvent(ev)
+
+	all := got.All()
+	if len(all) != 1 || all[0].Type != discord.InteractionResponseTypeCreateMessage {
+		t.Fatalf("responses = %+v, want one message", all)
+	}
+	if mc, ok := all[0].Data.(discord.MessageCreate); !ok || mc.Content != "pong" {
+		t.Errorf("response data = %#v, want content pong", all[0].Data)
+	}
+}

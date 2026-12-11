@@ -1,0 +1,237 @@
+package antispam
+
+import (
+	"context"
+	"log/slog"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/hazptr/kei-kun/internal/discordtest"
+	"github.com/hazptr/kei-kun/internal/testdb"
+)
+
+// The characterisation tests below pin what the service does on Discord and in the database
+// for each path. They drive it through OnEvent with events built on discordtest.Client, and
+// only newHarness knows how the service is constructed.
+
+const (
+	guildID      = discordtest.GuildID
+	ownerID      = snowflake.ID(1215000000000000010)
+	userID       = snowflake.ID(1215000000000000020)
+	staffRole    = snowflake.ID(1215000000000000030)
+	modPermRole  = snowflake.ID(1215000000000000031) // grants Manage Messages
+	plainRole    = snowflake.ID(1215000000000000032)
+	honeypotCh   = snowflake.ID(1215000000000000040)
+	chanA        = snowflake.ID(1215000000000000041)
+	chanB        = snowflake.ID(1215000000000000042)
+	chanC        = snowflake.ID(1215000000000000043)
+	alertCh      = snowflake.ID(1215000000000000050)
+	alertRole    = snowflake.ID(1215000000000000060)
+	otherGuildID = snowflake.ID(1215000000000000070)
+	username     = "spam_bot"
+)
+
+// sentAt is when test message n was sent: n seconds after a fixed time. Message IDs carry it.
+func sentAt(n int) time.Time {
+	return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Add(time.Duration(n) * time.Second)
+}
+
+// messageID returns the ID of test message n.
+func messageID(n int) snowflake.ID { return snowflake.New(sentAt(n)) }
+
+func baseConfig() Config {
+	return Config{
+		GuildID:            guildID,
+		StaffRoles:         []snowflake.ID{staffRole},
+		HoneypotChannel:    honeypotCh,
+		HoneypotAction:     ActionBan,
+		HoneypotDeleteSpan: 24 * time.Hour,
+		Dup:                DupConfig{Channels: 3, Window: time.Minute},
+		DupMinTextLen:      10,
+		DupTimeout:         10 * time.Minute,
+		AlertChannel:       alertCh,
+		AlertRoleID:        alertRole,
+	}
+}
+
+type harness struct {
+	svc    *Service
+	rest   *discordtest.Rest
+	client *bot.Client
+	db     dbtx
+	logs   *logRecorder
+}
+
+// dbtx is what the tests need from the database to inspect and break it.
+type dbtx interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// newHarness builds the service on a fresh database, with a guild owned by ownerID and roles
+// cached for the staff check. Rest failures are set on h.rest before sending.
+func newHarness(tb testing.TB, cfg Config) *harness {
+	tb.Helper()
+	st := testdb.Store(tb)
+	r := &discordtest.Rest{}
+	c := discordtest.Client(r)
+	c.Caches.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: guildID, OwnerID: ownerID}})
+	c.Caches.AddRole(discord.Role{ID: staffRole, GuildID: guildID})
+	c.Caches.AddRole(discord.Role{ID: modPermRole, GuildID: guildID, Permissions: discord.PermissionManageMessages})
+	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: guildID, Permissions: discord.PermissionSendMessages})
+	logs := &logRecorder{}
+	return &harness{
+		svc:    New(cfg, st, slog.New(logs)),
+		rest:   r,
+		client: c,
+		db:     st.Pool,
+		logs:   logs,
+	}
+}
+
+// send delivers m as a MESSAGE_CREATE.
+func (h *harness) send(m discord.Message) { h.svc.OnEvent(discordtest.GuildMessage(h.client, m)) }
+
+// rejectWrites makes inserts into table fail from now on.
+func (h *harness) rejectWrites(tb testing.TB, table string) {
+	tb.Helper()
+	if _, err := h.db.Exec(tb.Context(),
+		`ALTER TABLE `+pgx.Identifier{table}.Sanitize()+` ADD CONSTRAINT test_reject CHECK (false) NOT VALID`); err != nil {
+		tb.Fatalf("break %s: %v", table, err)
+	}
+}
+
+// message is a plain member's message, with a role that makes nobody staff.
+func message(n int, channelID snowflake.ID, content string) discord.Message {
+	return discord.Message{
+		ID:        messageID(n),
+		ChannelID: channelID,
+		Content:   content,
+		Author:    discord.User{ID: userID, Username: username},
+		Member:    &discord.Member{RoleIDs: []snowflake.ID{plainRole}},
+	}
+}
+
+type caseRow struct {
+	ID          int64
+	Number      int
+	Action      string
+	TargetID    int64
+	ModeratorID int64
+	Reason      *string
+	Source      string
+	ExpiresAt   *time.Time
+	LogChannel  *int64
+	LogMessage  *int64
+	Active      bool
+	AuditEntry  *int64
+	Extra       string
+}
+
+func (h *harness) cases(tb testing.TB) []caseRow {
+	tb.Helper()
+	rows, err := h.db.Query(tb.Context(), `
+		SELECT id, number, action, target_id, moderator_id, reason, source, expires_at,
+		       log_channel_id, log_message_id, active, audit_entry_id, extra::text
+		FROM cases ORDER BY id`)
+	if err != nil {
+		tb.Fatalf("read cases: %v", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[caseRow])
+	if err != nil {
+		tb.Fatalf("read cases: %v", err)
+	}
+	return out
+}
+
+type hitRow struct {
+	GuildID     int64
+	UserID      int64
+	UserTag     string
+	ChannelID   int64
+	MessageID   int64
+	Content     string
+	Attachments string
+	Action      string
+	Shadow      bool
+	Error       *string
+	CaseID      *int64
+}
+
+func (h *harness) hits(tb testing.TB) []hitRow {
+	tb.Helper()
+	rows, err := h.db.Query(tb.Context(), `
+		SELECT guild_id, user_id, user_tag, channel_id, message_id, content, attachments::text,
+		       action, shadow, error, case_id
+		FROM honeypot_hits ORDER BY id`)
+	if err != nil {
+		tb.Fatalf("read honeypot hits: %v", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[hitRow])
+	if err != nil {
+		tb.Fatalf("read honeypot hits: %v", err)
+	}
+	return out
+}
+
+// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to].
+func checkEmbed(tb testing.TB, got, want discord.Embed, from, to time.Time) {
+	tb.Helper()
+	if got.Timestamp == nil || got.Timestamp.Before(from) || got.Timestamp.After(to) {
+		tb.Errorf("embed timestamp = %v, want within [%v, %v]", got.Timestamp, from, to)
+	}
+	got.Timestamp, want.Timestamp = nil, nil
+	if !reflect.DeepEqual(got, want) {
+		tb.Errorf("embed:\n got %s\nwant %s", embedString(got), embedString(want))
+	}
+}
+
+func embedString(e discord.Embed) string {
+	s := "title=" + e.Title + " color=" + slog.IntValue(e.Color).String() + " desc=" + e.Description
+	for _, f := range e.Fields {
+		inline := f.Inline != nil && *f.Inline
+		s += " | " + f.Name + "=" + f.Value + " inline=" + slog.BoolValue(inline).String()
+	}
+	return s
+}
+
+func strPtr(s string) *string { return &s }
+
+// logRecorder is a slog handler that keeps the level and message of every record.
+type logRecorder struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (l *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, r)
+	return nil
+}
+
+func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *logRecorder) WithGroup(string) slog.Handler      { return l }
+
+// errors counts the error-level records.
+func (l *logRecorder) errors() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for i := range l.records {
+		if l.records[i].Level >= slog.LevelError {
+			n++
+		}
+	}
+	return n
+}

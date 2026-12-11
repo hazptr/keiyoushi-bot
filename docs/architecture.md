@@ -31,6 +31,7 @@ On start, `cmd/kei-kun/main.go`:
 | `internal/store` | The pgx pool, embedded migrations, and the queries used so far. | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
 | `internal/testdb` | Test helper: an isolated, migrated schema per test. Imported by tests only. | `store` |
+| `internal/discordtest` | Test helper: a recording fake of disgo's `rest.Rest`, a real `bot.Client` around it with seeded caches (self user `SelfID`), and builders for gateway events and interactions. Imported by tests only. | disgo, `gwext` |
 
 Pure decision logic lives apart from code that calls Discord or the database, so it can be
 table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) and do no I/O.
