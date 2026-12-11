@@ -20,8 +20,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/hazptr/kei-kun/internal/store"
+	"github.com/hazptr/kei-kun/internal/db"
 )
 
 // Environment variables read by this package.
@@ -72,23 +73,23 @@ func URL(tb testing.TB) string {
 	return u.String()
 }
 
-// Store returns a store connected to a fresh schema with every migration applied. The pool
-// is closed and the schema dropped when t ends.
-func Store(tb testing.TB) *store.Store {
+// Pool returns a pool connected to a fresh schema with every migration applied. The pool is
+// closed and the schema dropped when t ends.
+func Pool(tb testing.TB) *pgxpool.Pool {
 	tb.Helper()
 	dsn := URL(tb)
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 	defer cancel()
-	st, err := store.Open(ctx, dsn)
+	pool, err := db.Open(ctx, dsn)
 	if err != nil {
-		tb.Fatalf("open store: %v", err)
+		tb.Fatalf("open database: %v", err)
 	}
 	// Registered after the schema drop, so it runs first.
-	tb.Cleanup(st.Close)
-	if err := st.Migrate(ctx, slog.New(slog.DiscardHandler)); err != nil {
+	tb.Cleanup(pool.Close)
+	if err := db.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
 		tb.Fatalf("migrate: %v", err)
 	}
-	return st
+	return pool
 }
 
 func dropSchema(tb testing.TB, base, schema string) {

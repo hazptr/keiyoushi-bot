@@ -108,9 +108,11 @@ linters:
     wrapcheck:
       # Packages listed here wrap every error they return, so callers may pass them on as is.
       # Interfaces count by the package that declares them: a consumer-side interface in a feature
-      # package is not listed, so errors through it (Discord REST, a store adapter) get wrapped.
+      # package is not listed, so errors through it (Discord REST, another package's service) get wrapped.
       ignore-package-globs:
-        - github.com/hazptr/kei-kun/internal/store
+        - github.com/hazptr/kei-kun/internal/db
+        - github.com/hazptr/kei-kun/internal/cases
+        - github.com/hazptr/kei-kun/internal/logpost
       ignore-sigs:
         - .Errorf(
         - errors.New(
@@ -135,6 +137,15 @@ linters:
           msg: log through the injected *slog.Logger
         - pattern: ^panic$
           msg: return an error (main exits with os.Exit; a truly impossible state gets a scoped nolint)
+        # Handlers take the REST client, caches and identity they use through New (ADR 0003).
+        # Matches gateway events (events.X, gwext.X); interaction events of the handler package and
+        # their helpers stay allowed.
+        - pattern: ^events\..+\.Client$
+          pkg: ^github\.com/disgoorg/disgo/events$
+          msg: take what the handler needs through New (consumer-side interfaces), not from the event
+        - pattern: ^gwext\..+\.Client$
+          pkg: ^github\.com/hazptr/kei-kun/internal/gwext$
+          msg: take what the handler needs through New (consumer-side interfaces), not from the event
 
     depguard:
       rules:
@@ -160,6 +171,8 @@ linters:
           deny:
             - pkg: github.com/hazptr/kei-kun/internal/antispam$
               desc: features don't import each other; move shared code to a shared package
+            - pkg: github.com/hazptr/kei-kun/internal/modlog$
+              desc: features don't import each other; move shared code to a shared package
         # Test helpers: fakes and throwaway databases never reach the binary.
         test-only:
           list-mode: lax
@@ -169,14 +182,6 @@ linters:
               desc: test-only package; import it from _test.go files
             - pkg: github.com/hazptr/kei-kun/internal/testdb$
               desc: test-only package; import it from _test.go files
-        # The one documented exception until slice 0b: antispam uses modlog's embed and posting helpers.
-        modlog-helpers-antispam-only:
-          list-mode: lax
-          files: ["**/internal/**", "!**/internal/antispam/**"]
-          deny:
-            - pkg: github.com/hazptr/kei-kun/internal/modlog$
-              desc: features don't import each other; only antispam uses modlog's helpers until slice 0b
-
     cyclop:
       max-complexity: 15
     funlen:

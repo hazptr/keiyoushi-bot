@@ -353,7 +353,10 @@ func (h *Host) Health(ctx context.Context) []core.ModuleHealth
 - Errors through these interfaces are wrapped at the call site. Packages that wrap everything go on
   wrapcheck's `ignore-package-globs`: `db`, `cases`, `logpost`.
 
-**`logpost`** owns posting to log channels. Modules call `Enqueue(channelID, post)` and return. One
+**`logpost`** owns posting to log channels. Modules call `Enqueue(ctx, channelID, post)` and return.
+`ctx` bounds only the enqueue: waiting for queue space, and cancellation before the post is accepted;
+once accepted, the post is sent on `logpost`'s own worker context. (While `logpost` is staged in
+`0b-seams`, the enqueue is the synchronous send, so there `ctx` bounds the send.) One
 sender per channel, a queue of 1000 posts per channel (beyond: dropped, counted, warned), embeds of
 consecutive embed-only posts coalesced up to 10 per message, no pings unless the post sets
 `AllowedMentions`, zero channel = off. A post that needs its message ID (a case's log message) gives
@@ -417,8 +420,14 @@ caller decides. `cases.Create` numbers the case inside whatever `q` it is given.
 - Feature queries move into the feature (`modlog/queries.go`, `antispam/queries.go`) with their
   integration tests; `internal/store` goes away.
 - **Schema**: one migration sequence in `internal/db/migrations`; each file starts with
-  `-- owner: <package>`. A test in `db` reads the owner lines and the SQL strings of each package and
-  fails if a package touches a table it doesn't own. `00001` stays editable until the first deployment.
+  `-- owner: <package>` and creates only that owner's tables. A test in `db` reads the owner lines
+  and the SQL string literals (those with an upper-case SQL keyword) in the non-test Go files of every
+  package (`internal/…` and `cmd/…`), and fails if one names, as a whole word, a table its package
+  doesn't own (quoted or schema-qualified too). Migration bodies are checked the same way, except
+  for `REFERENCES` to another owner's table. SQL assembled by concatenation is out of its reach and
+  left to review. The never-deployed `00001` is split into one file per owner; tables of packages that don't
+  exist yet name their planned package (`settings`, `scheduler`, `tags`, `autoresp`, `sticky`,
+  `levels`). Files stay editable until the first deployment.
 - depguard: `features-independent` lists every feature; `host` is denied to `internal/` except in tests
   (`!$test`); `discordtest` and `testdb` are denied outside tests; the antispam→modlog exception goes.
 
@@ -457,11 +466,15 @@ Behaviour-preserving: same embeds, Discord calls and rows. Three branches, one o
      live/shadow/softban/ban failure; duplicates live/shadow/partial failure; modlog
      edit/delete/bulk/join/leave/member update/audit; purge.
    - Commit 2, **extraction**, with those tests unchanged: `discordfmt`, `logpost`, `cases`, `db`
-     (with `DBTX`, `InTx`, the owner test); queries into features. Handlers take their final shape,
+     (with `DBTX`, `InTx`, the owner test, migrations split by owner); queries into features.
+     `logpost` gets its final API (`Post`, `Enqueue(ctx, channelID, Post)`, `OnPosted`); for now
+     `Enqueue` sends synchronously, bounded by its `ctx` (§3), with today's behaviour: chunks of 10
+     embeds, no pings unless the post sets `AllowedMentions`, zero channel = off, failures logged by
+     `logpost`. Handlers take their final shape,
      `func(ctx, *events.X) error`, with consumer-side interfaces and `ID()` instead of `e.Client()`.
      Failures are collected and joined, keeping today's continue-after-failure flow (a failed ban
-     still records the hit and alerts). The tests switch from `OnEvent` to the handlers only where
-     the call changes.
+     still records the hit and alerts). The tests keep calling `OnEvent`, which stays the entry point
+     and logs the joined error once; only their harness constructors change.
    - The `db`/`discordfmt` moves stay in commit 2: they are mechanical, and the unchanged tests prove
      them; a separate branch would break the one-or-two-commits rule for little review gain.
 2. **`0b-host`**: `core` and `host`, tested under `-race`: same-key order over 1000 events; shard
@@ -472,8 +485,13 @@ Behaviour-preserving: same embeds, Discord calls and rows. Three branches, one o
    events, missing intents, triggers outside the chain).
 3. **`0b-modules`**: modlog becomes `Listener` (message events keyed by channel, member events by
    user, audit unordered) + `Worker` (purge) + `Reporter` (cached rows via `reltuples`); antispam
-   becomes the chain's first step; `status` module; `main` slimmed; disgo sync. The step-1 and moved
-   table tests pass unchanged; a changed expectation stops the step.
+   becomes the chain's first step; `status` module; `main` slimmed; disgo sync. `logpost` gets its
+   queues, coalescing, the 1000-post cap, `Worker`/`Reporter` and draining, plus a test-only inline
+   or `Flush` mode the test harnesses call. An injected clock replaces the handlers' `time.Now()`
+   (the step-1 tests bracket timestamps with the wall clock until then), and the tests' error-log
+   assertions tighten from "any error-level record" to exact counts. Those three are the planned test
+   changes (coalescing being the one intended behaviour difference); the step-1 and moved table tests
+   otherwise keep their expectations, and any other changed expectation stops the step.
 
 Intended differences: events for one key no longer overtake each other; log posts are coalesced
 (up to 10 embeds per message); shutdown drains; `/status` gains a line per module. A live smoke test
@@ -681,3 +699,16 @@ func TestOnMessage(t *testing.T) {
 - A tag-claimed message fires no auto response but earns XP.
 - Shadow mode becomes per module once settings are in the database (D0).
 - 10 s shutdown drain.
+
+## Amendments
+
+- 2026-12-11, during `0b-seams`: **`logpost` is staged and `00001` is split by owner.** The decision
+  put the queued `logpost` in `0b-seams`, whose tests must stay unchanged; queued posts happen after
+  the handler returns and coalescing makes the message count depend on timing, and its
+  `Worker`/`Reporter` registration needs `core` from `0b-host`. So `0b-seams` gives `logpost` its
+  final API with synchronous sending, and the queue, coalescing, cap, health and draining move to
+  `0b-modules` with a test flush mode (§7). The owner test needs one owner per migration file, which
+  `00001` (every table of the plan) didn't have; it is split into one file per owner, with planned
+  package names for tables whose package doesn't exist yet (§4).
+- 2026-12-11, `0b-seams` review: `Enqueue` takes a `ctx` that bounds only the enqueue (§3); the
+  `0b-modules` list gains the injected clock and exact error-log counts (§7).

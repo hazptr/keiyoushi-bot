@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hazptr/kei-kun/internal/cases"
 	"github.com/hazptr/kei-kun/internal/discordtest"
+	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
@@ -80,7 +82,7 @@ type dbtx interface {
 // cached for the staff check. Rest failures are set on h.rest before sending.
 func newHarness(tb testing.TB, cfg Config) *harness {
 	tb.Helper()
-	st := testdb.Store(tb)
+	pool := testdb.Pool(tb)
 	r := &discordtest.Rest{}
 	c := discordtest.Client(r)
 	c.Caches.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: guildID, OwnerID: ownerID}})
@@ -88,11 +90,12 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	c.Caches.AddRole(discord.Role{ID: modPermRole, GuildID: guildID, Permissions: discord.PermissionManageMessages})
 	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: guildID, Permissions: discord.PermissionSendMessages})
 	logs := &logRecorder{}
+	log := slog.New(logs)
 	return &harness{
-		svc:    New(cfg, st, slog.New(logs)),
+		svc:    New(cfg, pool, cases.NewService(), r, c.Caches, c, logpost.New(r, log), log),
 		rest:   r,
 		client: c,
-		db:     st.Pool,
+		db:     pool,
 		logs:   logs,
 	}
 }
@@ -182,7 +185,8 @@ func (h *harness) hits(tb testing.TB) []hitRow {
 	return out
 }
 
-// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to].
+// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to]:
+// handlers still call time.Now() until a clock is injected in 0b-modules.
 func checkEmbed(tb testing.TB, got, want discord.Embed, from, to time.Time) {
 	tb.Helper()
 	if got.Timestamp == nil || got.Timestamp.Before(from) || got.Timestamp.After(to) {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hazptr/kei-kun/internal/discordtest"
+	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
@@ -80,14 +81,16 @@ type dbtx interface {
 // sending.
 func newHarness(tb testing.TB, cfg Config) *harness {
 	tb.Helper()
-	st := testdb.Store(tb)
+	pool := testdb.Pool(tb)
 	r := &discordtest.Rest{}
+	c := discordtest.Client(r)
 	logs := &logRecorder{}
+	log := slog.New(logs)
 	return &harness{
-		svc:    New(cfg, st, slog.New(logs)),
+		svc:    New(cfg, pool, logpost.New(r, log), c.Caches, c, log),
 		rest:   r,
-		client: discordtest.Client(r),
-		db:     st.Pool,
+		client: c,
+		db:     pool,
 		logs:   logs,
 	}
 }
@@ -210,7 +213,8 @@ func describe(calls []discordtest.Call) string {
 	return s
 }
 
-// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to].
+// checkEmbed compares got with want, apart from the timestamp, which must lie in [from, to]:
+// handlers still call time.Now() until a clock is injected in 0b-modules.
 func checkEmbed(tb testing.TB, got, want discord.Embed, from, to time.Time) {
 	tb.Helper()
 	if got.Timestamp == nil || got.Timestamp.Before(from) || got.Timestamp.After(to) {

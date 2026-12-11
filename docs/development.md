@@ -20,7 +20,7 @@ To run the bot locally, see the README quick start; configuration is in [configu
 | `make vet` | `go vet ./...` |
 | `make lint` | `fmt-check`, `vet`, then golangci-lint with `.golangci.yml`. CI runs it too, after checking that `go mod tidy` changes nothing. |
 | `make test` | `go test -race ./...`. Database tests skip. |
-| `make test-db` | Every test, including database integration tests, against a throwaway `postgres:17` container (`kei-kun-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/store`. |
+| `make test-db` | Every test, including database integration tests, against a throwaway `postgres:17` container (`kei-kun-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/modlog`. |
 | `make build` | Static binary `./kei-kun` with the version from `git describe`. |
 | `make docker` | The production image, tagged `kei-kun:<version>` and `:latest`. |
 | `make hooks` | Points git at `scripts/hooks`. |
@@ -43,7 +43,7 @@ the full checks anyway.
 Every feature or fix starts with an architecture check against [architecture.md](architecture.md):
 
 1. Which package (module, from slice 0b) owns it?
-2. Which seams and shared types does it use (store, posting helpers, config, the `Module` interface
+2. Which seams and shared types does it use (`db`, `cases`, `logpost`, `discordfmt`, config, the `Module` interface
    once it exists)?
 3. Does it need anything new from core (a shared type, a new seam, a schema change outside its own
    tables)?
@@ -77,21 +77,25 @@ service, and fails database tests that would skip.
 - configuration parsing and validation, including each error;
 - anything with edge cases in time, Unicode or limits.
 
-**Integration tests** against Postgres are required for every query and migration: each store method
-gets a test that writes, reads back and checks the edge cases (missing rows, conflicts, constraint
+**Integration tests** against Postgres are required for every query and migration: each query (in the
+owning package's `queries.go`) gets a test that writes, reads back and checks the edge cases (missing rows, conflicts, constraint
 violations, ordering, concurrency where it matters). Use `internal/testdb`:
 
 ```go
 func TestSomething(t *testing.T) {
 	t.Parallel()
-	st := testdb.Store(t) // fresh schema, all migrations applied, dropped after the test
+	pool := testdb.Pool(t) // fresh schema, all migrations applied, dropped after the test
 	...
 }
 ```
 
+A development database migrated before the schema was split by owner (goose version 1 already
+applied) must be dropped and recreated; the split files don't apply on top of it.
+
 `testdb.URL(t)` gives a bare connection URL with its own empty schema when a test needs to run
-migrations itself. Tests of `internal/store` are in the external package `store_test`, because
-`testdb` imports `store`.
+migrations itself. Tests of `internal/db` are in the external package `db_test`, because `testdb`
+imports `db`. `TestTableOwners` there checks that each package's SQL only names tables its migrations
+own (`-- owner:` lines).
 
 **Discord side effects** (bans, posts) are tested with `internal/discordtest`: `discordtest.Rest`
 records every REST call (method, IDs, audit log reason, whether a deadline was set, message and files)
@@ -101,6 +105,9 @@ around it whose caches hold the bot's own user, so `ID()` works; `GuildMessage`,
 from Discord's JSON with a recording responder. The characterisation tests of `antispam` and `modlog`
 (`honeypot_test.go`, `duplicates_test.go`, `messages_test.go`, `members_test.go`) drive each
 listener's `OnEvent` this way against `testdb`, and pin the REST calls, rows and alerts of every path.
+Only their `newHarness` knows how a service is built: features take `discordtest.Rest` (through
+`logpost.New(r, log)` for posts), `client.Caches` and the client itself (`ID()`) like `main` passes
+the real ones.
 Both helper packages are test-only (depguard rule `test-only`).
 
 Conventions: table-driven tests, `t.Parallel()` where safe, helpers with `t.Helper()`, fakes over mocks,

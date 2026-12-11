@@ -9,17 +9,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/kei-kun/internal/store"
-)
-
-// Embed colours.
-const (
-	ColorRed    = 0xE74C3C
-	ColorOrange = 0xE67E22
-	ColorYellow = 0xF1C40F
-	ColorGreen  = 0x2ECC71
-	ColorBlue   = 0x3498DB
-	ColorGrey   = 0x95A5A6
+	"github.com/hazptr/kei-kun/internal/discordfmt"
 )
 
 // Discord embed limits.
@@ -31,48 +21,12 @@ const (
 // NewAccountAge flags joins from accounts younger than this.
 const NewAccountAge = 7 * 24 * time.Hour
 
-// Truncate cuts s to at most n runes, marking the cut.
-func Truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}
-
-// Quote renders user text inside a code block, safe against breaking out of it.
-func Quote(s string, limit int) string {
-	if s == "" {
-		return "*(no text)*"
-	}
-	s = strings.ReplaceAll(s, "```", "`\u200b``")
-	return "```\n" + Truncate(s, limit-8) + "\n```"
-}
-
-// Relative is Discord's relative timestamp markup.
-func Relative(t time.Time) string { return fmt.Sprintf("<t:%d:R>", t.Unix()) }
-
-// Full is Discord's long date-time markup.
-func Full(t time.Time) string { return fmt.Sprintf("<t:%d:f>", t.Unix()) }
-
-func userLine(id snowflake.ID, name string) string {
-	if name == "" {
-		return fmt.Sprintf("<@%d> (`%d`)", id, id)
-	}
-	return fmt.Sprintf("<@%d> %s (`%d`)", id, discordEscape(name), id)
-}
-
-func discordEscape(s string) string {
-	r := strings.NewReplacer("*", `\*`, "_", `\_`, "~", `\~`, "`", "\\`", "|", `\|`, ">", `\>`)
-	return r.Replace(s)
-}
-
-func attachmentLines(atts []store.Attachment) string {
+func attachmentLines(atts []Attachment) string {
 	var b strings.Builder
 	for _, a := range atts {
-		fmt.Fprintf(&b, "[%s](%s) (%s)\n", discordEscape(a.Filename), a.URL, humanSize(a.Size))
+		fmt.Fprintf(&b, "[%s](%s) (%s)\n", discordfmt.Escape(a.Filename), a.URL, humanSize(a.Size))
 	}
-	return Truncate(b.String(), maxFieldValue)
+	return discordfmt.Truncate(b.String(), maxFieldValue)
 }
 
 func humanSize(n int) string {
@@ -87,33 +41,33 @@ func humanSize(n int) string {
 
 // EditEmbed logs an edited message, cur being its new state. old is nil when the message
 // wasn't cached.
-func EditEmbed(old *store.CachedMessage, cur store.CachedMessage, jumpURL string, now time.Time) discord.Embed {
+func EditEmbed(old *CachedMessage, cur CachedMessage, jumpURL string, now time.Time) discord.Embed {
 	before := "*(not in cache)*"
 	if old != nil {
-		before = Quote(old.Content, maxFieldValue)
+		before = discordfmt.Quote(old.Content, maxFieldValue)
 	}
 	return discord.NewEmbed().
 		WithTitle("Message edited").
-		WithColor(ColorYellow).
-		WithDescription(fmt.Sprintf("%s in <#%d> · [jump](%s)", userLine(cur.AuthorID, cur.AuthorTag), cur.ChannelID, jumpURL)).
+		WithColor(discordfmt.ColorYellow).
+		WithDescription(fmt.Sprintf("%s in <#%d> · [jump](%s)", discordfmt.UserLine(cur.AuthorID, cur.AuthorTag), cur.ChannelID, jumpURL)).
 		AddField("Before", before, false).
-		AddField("After", Quote(cur.Content, maxFieldValue), false).
+		AddField("After", discordfmt.Quote(cur.Content, maxFieldValue), false).
 		WithFooterText(fmt.Sprintf("Message %d", cur.MessageID)).
 		WithTimestamp(now)
 }
 
 // DeleteEmbed logs a deleted message. m is nil when it wasn't cached.
-func DeleteEmbed(m *store.CachedMessage, channelID, messageID snowflake.ID, now time.Time) discord.Embed {
+func DeleteEmbed(m *CachedMessage, channelID, messageID snowflake.ID, now time.Time) discord.Embed {
 	e := discord.NewEmbed().
 		WithTitle("Message deleted").
-		WithColor(ColorRed).
+		WithColor(discordfmt.ColorRed).
 		WithFooterText(fmt.Sprintf("Message %d", messageID)).
 		WithTimestamp(now)
 	if m == nil {
-		return e.WithDescription(fmt.Sprintf("In <#%d>, sent %s. Not in cache.", channelID, Relative(messageID.Time())))
+		return e.WithDescription(fmt.Sprintf("In <#%d>, sent %s. Not in cache.", channelID, discordfmt.Relative(messageID.Time())))
 	}
 	e = e.WithDescription(fmt.Sprintf("%s in <#%d>, sent %s\n%s",
-		userLine(m.AuthorID, m.AuthorTag), channelID, Relative(m.CreatedAt), Quote(m.Content, maxDescription-200)))
+		discordfmt.UserLine(m.AuthorID, m.AuthorTag), channelID, discordfmt.Relative(m.CreatedAt), discordfmt.Quote(m.Content, maxDescription-200)))
 	if len(m.Attachments) > 0 {
 		e = e.AddField("Attachments", attachmentLines(m.Attachments), false)
 	}
@@ -121,10 +75,10 @@ func DeleteEmbed(m *store.CachedMessage, channelID, messageID snowflake.ID, now 
 }
 
 // BulkDeleteMessage logs a bulk delete with a transcript file of what was cached.
-func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []store.CachedMessage, now time.Time) discord.MessageCreate {
+func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []CachedMessage, now time.Time) discord.MessageCreate {
 	e := discord.NewEmbed().
 		WithTitle("Messages bulk deleted").
-		WithColor(ColorRed).
+		WithColor(discordfmt.ColorRed).
 		WithDescription(fmt.Sprintf("%d messages in <#%d>, %d of them cached (transcript attached).",
 			len(ids), channelID, len(cached))).
 		WithTimestamp(now)
@@ -142,7 +96,7 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []stor
 		for _, id := range ids {
 			fmt.Fprintf(&b, "<@%d>: %d\n", id, authors[id])
 		}
-		e = e.AddField("Authors", Truncate(b.String(), maxFieldValue), false)
+		e = e.AddField("Authors", discordfmt.Truncate(b.String(), maxFieldValue), false)
 	}
 	mc := discord.NewMessageCreate().WithEmbeds(e)
 	if len(cached) > 0 {
@@ -154,7 +108,7 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []stor
 }
 
 // Transcript renders cached messages as plain text, one block per message.
-func Transcript(msgs []store.CachedMessage) string {
+func Transcript(msgs []CachedMessage) string {
 	var b strings.Builder
 	for i := range msgs {
 		m := &msgs[i]
@@ -171,13 +125,13 @@ func JoinEmbed(u discord.User, now time.Time) discord.Embed {
 	created := u.ID.Time()
 	e := discord.NewEmbed().
 		WithTitle("Member joined").
-		WithColor(ColorGreen).
-		WithDescription(userLine(u.ID, u.Username)).
+		WithColor(discordfmt.ColorGreen).
+		WithDescription(discordfmt.UserLine(u.ID, u.Username)).
 		WithThumbnail(u.EffectiveAvatarURL()).
-		AddField("Account created", fmt.Sprintf("%s (%s)", Full(created), Relative(created)), false).
+		AddField("Account created", fmt.Sprintf("%s (%s)", discordfmt.Full(created), discordfmt.Relative(created)), false).
 		WithTimestamp(now)
 	if now.Sub(created) < NewAccountAge {
-		e = e.WithColor(ColorOrange).AddField("New account", "Created less than 7 days ago", false)
+		e = e.WithColor(discordfmt.ColorOrange).AddField("New account", "Created less than 7 days ago", false)
 	}
 	if u.Bot {
 		e = e.AddField("Bot", "yes", true)
@@ -189,15 +143,15 @@ func JoinEmbed(u discord.User, now time.Time) discord.Embed {
 func LeaveEmbed(u discord.User, member discord.Member, now time.Time) discord.Embed {
 	e := discord.NewEmbed().
 		WithTitle("Member left").
-		WithColor(ColorGrey).
-		WithDescription(userLine(u.ID, u.Username)).
+		WithColor(discordfmt.ColorGrey).
+		WithDescription(discordfmt.UserLine(u.ID, u.Username)).
 		WithThumbnail(u.EffectiveAvatarURL()).
 		WithTimestamp(now)
 	if member.JoinedAt != nil {
-		e = e.AddField("Joined", fmt.Sprintf("%s (%s)", Full(*member.JoinedAt), Relative(*member.JoinedAt)), false)
+		e = e.AddField("Joined", fmt.Sprintf("%s (%s)", discordfmt.Full(*member.JoinedAt), discordfmt.Relative(*member.JoinedAt)), false)
 	}
 	if len(member.RoleIDs) > 0 {
-		e = e.AddField("Roles", Truncate(roleMentions(member.RoleIDs), maxFieldValue), false)
+		e = e.AddField("Roles", discordfmt.Truncate(roleMentions(member.RoleIDs), maxFieldValue), false)
 	}
 	return e
 }
@@ -229,7 +183,7 @@ func nick(p *string) string {
 	if p == nil || *p == "" {
 		return "*(none)*"
 	}
-	return discordEscape(*p)
+	return discordfmt.Escape(*p)
 }
 
 func strPtrEq(a, b *string) bool {
@@ -245,29 +199,29 @@ func MemberUpdateEmbeds(old, cur discord.Member, now time.Time) []discord.Embed 
 	if old.User.ID == 0 {
 		return nil
 	}
-	who := userLine(cur.User.ID, cur.User.Username)
+	who := discordfmt.UserLine(cur.User.ID, cur.User.Username)
 	var out []discord.Embed
 	if !strPtrEq(old.Nick, cur.Nick) {
 		out = append(out, discord.NewEmbed().
 			WithTitle("Nickname changed").
-			WithColor(ColorBlue).
+			WithColor(discordfmt.ColorBlue).
 			WithDescription(who).
 			AddField("Before", nick(old.Nick), true).
 			AddField("After", nick(cur.Nick), true).
 			WithTimestamp(now))
 	}
 	if added, removed := RoleDiff(old.RoleIDs, cur.RoleIDs); len(added)+len(removed) > 0 {
-		e := discord.NewEmbed().WithTitle("Roles changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(now)
+		e := discord.NewEmbed().WithTitle("Roles changed").WithColor(discordfmt.ColorBlue).WithDescription(who).WithTimestamp(now)
 		if len(added) > 0 {
-			e = e.AddField("Added", Truncate(roleMentions(added), maxFieldValue), false)
+			e = e.AddField("Added", discordfmt.Truncate(roleMentions(added), maxFieldValue), false)
 		}
 		if len(removed) > 0 {
-			e = e.AddField("Removed", Truncate(roleMentions(removed), maxFieldValue), false)
+			e = e.AddField("Removed", discordfmt.Truncate(roleMentions(removed), maxFieldValue), false)
 		}
 		out = append(out, e)
 	}
 	if !strPtrEq(old.Avatar, cur.Avatar) {
-		e := discord.NewEmbed().WithTitle("Server avatar changed").WithColor(ColorBlue).WithDescription(who).WithTimestamp(now)
+		e := discord.NewEmbed().WithTitle("Server avatar changed").WithColor(discordfmt.ColorBlue).WithDescription(who).WithTimestamp(now)
 		if u := cur.AvatarURL(); u != nil {
 			e = e.WithThumbnail(*u)
 		} else {
@@ -346,7 +300,7 @@ func ModActionEmbed(a ModAction, targetName string, now time.Time) discord.Embed
 		"timeout": "Member timed out", "untimeout": "Timeout removed",
 	}
 	colors := map[string]int{
-		"ban": ColorRed, "unban": ColorGreen, "kick": ColorOrange, "timeout": ColorOrange, "untimeout": ColorGreen,
+		"ban": discordfmt.ColorRed, "unban": discordfmt.ColorGreen, "kick": discordfmt.ColorOrange, "timeout": discordfmt.ColorOrange, "untimeout": discordfmt.ColorGreen,
 	}
 	reason := a.Reason
 	if reason == "" {
@@ -355,12 +309,12 @@ func ModActionEmbed(a ModAction, targetName string, now time.Time) discord.Embed
 	e := discord.NewEmbed().
 		WithTitle(titles[a.Kind]).
 		WithColor(colors[a.Kind]).
-		AddField("Member", userLine(a.TargetID, targetName), false).
+		AddField("Member", discordfmt.UserLine(a.TargetID, targetName), false).
 		AddField("Moderator", fmt.Sprintf("<@%d>", a.ModeratorID), true).
-		AddField("Reason", Truncate(reason, maxFieldValue), false).
+		AddField("Reason", discordfmt.Truncate(reason, maxFieldValue), false).
 		WithTimestamp(now)
 	if a.Until != nil {
-		e = e.AddField("Until", fmt.Sprintf("%s (%s)", Full(*a.Until), Relative(*a.Until)), true)
+		e = e.AddField("Until", fmt.Sprintf("%s (%s)", discordfmt.Full(*a.Until), discordfmt.Relative(*a.Until)), true)
 	}
 	return e
 }

@@ -11,16 +11,16 @@ import (
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
-func TestStoresAreIsolated(t *testing.T) {
+func TestPoolsAreIsolated(t *testing.T) {
 	t.Parallel()
-	a, b := testdb.Store(t), testdb.Store(t)
+	a, b := testdb.Pool(t), testdb.Pool(t)
 	ctx := t.Context()
-	if _, err := a.Pool.Exec(ctx, `INSERT INTO case_counters (guild_id, last_number) VALUES (1, 41)`); err != nil {
+	if _, err := a.Exec(ctx, `INSERT INTO case_counters (guild_id, last_number) VALUES (1, 41)`); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := b.Pool.QueryRow(ctx, `SELECT count(*) FROM case_counters`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("second store sees %d rows (err %v), want 0", n, err)
+	if err := b.QueryRow(ctx, `SELECT count(*) FROM case_counters`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("second pool sees %d rows (err %v), want 0", n, err)
 	}
 }
 
@@ -53,8 +53,8 @@ func TestSchemaDroppedAfterTest(t *testing.T) {
 	})
 	t.Run("inner", func(t *testing.T) {
 		t.Parallel()
-		st := testdb.Store(t)
-		if err := st.Pool.QueryRow(t.Context(), `SELECT current_schema()`).Scan(&schema); err != nil {
+		pool := testdb.Pool(t)
+		if err := pool.QueryRow(t.Context(), `SELECT current_schema()`).Scan(&schema); err != nil {
 			t.Fatal(err)
 		}
 	})

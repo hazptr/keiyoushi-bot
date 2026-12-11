@@ -22,9 +22,12 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/hazptr/kei-kun/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/cases"
+	"github.com/hazptr/kei-kun/internal/db"
+	"github.com/hazptr/kei-kun/internal/discordfmt"
 	"github.com/hazptr/kei-kun/internal/gwext"
+	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/modlog"
-	"github.com/hazptr/kei-kun/internal/store"
 )
 
 // Intents: GuildMembers, MessageContent are privileged (portal toggles); GuildModeration
@@ -62,22 +65,36 @@ func run() error {
 	defer stop()
 
 	dbCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	st, err := store.Open(dbCtx, cfg.DatabaseURL)
+	pool, err := db.Open(dbCtx, cfg.DatabaseURL)
 	cancel()
 	if err != nil {
 		return err
 	}
-	defer st.Close()
-	if migErr := st.Migrate(ctx, log); migErr != nil {
+	defer pool.Close()
+	if migErr := db.Migrate(ctx, pool, log); migErr != nil {
 		return migErr
 	}
 
+	started := time.Now()
+	router := handler.New()
+	client, err := newClient(cfg, log, router)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client.Close(closeCtx)
+		log.Info("disconnected")
+	}()
+
+	posts := logpost.New(client.Rest, log)
 	ml := modlog.New(modlog.Config{
 		GuildID:         cfg.GuildID,
 		Channels:        cfg.Logs,
 		IgnoredChannels: cfg.LogIgnored,
 		CacheTTL:        cfg.CacheTTL,
-	}, st, log)
+	}, pool, posts, client.Caches, client, log)
 	as := antispam.New(antispam.Config{
 		GuildID:            cfg.GuildID,
 		Shadow:             cfg.Shadow,
@@ -90,22 +107,9 @@ func run() error {
 		DupTimeout:         cfg.DupTimeout,
 		AlertChannel:       cfg.Logs.Mod,
 		AlertRoleID:        cfg.AlertRole,
-	}, st, log)
-
-	started := time.Now()
-	router := handler.New()
-	router.SlashCommand("/status", statusCommand(cfg, st, started))
-
-	client, err := newClient(cfg, log, router, ml, as)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client.Close(closeCtx)
-		log.Info("disconnected")
-	}()
+	}, pool, cases.NewService(), client.Rest, client.Caches, client, posts, log)
+	router.SlashCommand("/status", statusCommand(cfg, ml, started))
+	client.AddEventListeners(ml, as)
 
 	if err := handler.SyncCommands(client, commands(), []snowflake.ID{cfg.GuildID}); err != nil {
 		return fmt.Errorf("register commands: %w", err)
@@ -114,7 +118,7 @@ func run() error {
 		return fmt.Errorf("open gateway: %w", err)
 	}
 
-	// Deferred after st.Close, so it runs first: the purge job stops before the pool closes.
+	// Deferred after pool.Close, so it runs first: the purge job stops before the pool closes.
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
 	jobs.Go(func() { ml.RunPurge(ctx, time.Hour) })
@@ -168,11 +172,16 @@ func commands() []discord.ApplicationCommandCreate {
 	}
 }
 
-func statusCommand(cfg Config, st *store.Store, started time.Time) handler.SlashCommandHandler {
+// cacheCounter counts cached messages (modlog.Service).
+type cacheCounter interface {
+	CachedCount(ctx context.Context) (int64, error)
+}
+
+func statusCommand(cfg Config, counter cacheCounter, started time.Time) handler.SlashCommandHandler {
 	return func(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 		dbState := "ok"
-		var cached int64
-		if err := st.Pool.QueryRow(e.Ctx, `SELECT count(*) FROM message_cache`).Scan(&cached); err != nil {
+		cached, err := counter.CachedCount(e.Ctx)
+		if err != nil {
 			dbState = "error: " + err.Error()
 			if errors.Is(err, context.DeadlineExceeded) {
 				dbState = "timeout"
@@ -184,9 +193,9 @@ func statusCommand(cfg Config, st *store.Store, started time.Time) handler.Slash
 		}
 		embed := discord.NewEmbed().
 			WithTitle("kei-kun "+version).
-			WithColor(modlog.ColorBlue).
+			WithColor(discordfmt.ColorBlue).
 			AddField("Mode", mode, true).
-			AddField("Up since", modlog.Relative(started), true).
+			AddField("Up since", discordfmt.Relative(started), true).
 			AddField("Database", dbState, true).
 			AddField("Cached messages", fmt.Sprint(cached), true).
 			AddField("Gateway ping", e.Client().Gateway.Latency().Round(time.Millisecond).String(), true)

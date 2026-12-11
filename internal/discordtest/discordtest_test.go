@@ -92,7 +92,8 @@ func TestClientKnowsItself(t *testing.T) {
 		t.Errorf("ID() = %d, want %d", c.ID(), discordtest.SelfID)
 	}
 	ev := discordtest.GuildMessage(c, discord.Message{ID: 10, ChannelID: 11, Content: "x"})
-	if ev.GuildID != discordtest.GuildID || ev.ChannelID != 11 || ev.MessageID != 10 || ev.Client() != c {
+	if ev.GuildID != discordtest.GuildID || ev.ChannelID != 11 || ev.MessageID != 10 ||
+		ev.Client() != c { //nolint:forbidigo // checks the builder wires the client
 		t.Errorf("event = %+v", ev.GenericGuildMessage)
 	}
 }

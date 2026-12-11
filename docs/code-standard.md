@@ -31,8 +31,8 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
 
 - Go conventions: `MixedCaps` and initialisms in one case (`ID`, `URL`, `guildID`) (revive `var-naming`),
   one receiver name per type (revive `receiver-naming`). Short receivers (`s *Service`, `d *Detector`)
-  and no `Get` prefix (`store.Message`, not `GetMessage`) are checked in review.
-- Packages are short, lower-case nouns named for what they provide (`antispam`, `modlog`, `store`,
+  and no `Get` prefix (`Message`, not `GetMessage`) are checked in review.
+- Packages are short, lower-case nouns named for what they provide (`antispam`, `modlog`, `db`,
   `discordfmt`). Never a grab-bag package: `util`, `common`, `helpers`, `shared`, `misc`, `types`, `lib`
   and the like are rejected (revive `package-naming`).
 - Don't repeat the package in the name: `antispam.Config`, not `antispam.AntispamConfig`.
@@ -45,14 +45,14 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
   ([architecture.md](architecture.md#layers)): a feature package may import shared packages but never
   another feature, and a shared package never imports a feature (depguard). Code two features need
   moves to a small shared package named for what it provides, not into one of the features.
-  Today's one exception, `antispam` using `modlog`'s embed and posting helpers, is allowed by name in
-  `.golangci.yml` until slice 0b moves those helpers out.
 - Inside a feature, keep pure decision logic (no Discord, no database, no clock: time is a parameter)
   apart from the code with side effects, so the logic is table-tested without fakes. Slice 1 does this
   with `decide.go` and `embeds.go`.
-- A `Module` interface (name, slash commands, listeners, background jobs, health) arrives in slice 0b
-  together with consumer-side REST interfaces. Until then follow the same shape by convention:
-  constructor in, listeners out, no hidden state.
+- A feature reaches Discord through interfaces it declares with only the calls it makes, satisfied by
+  the disgo client's `Rest`, `Caches` and the client itself (`ID()`), all passed to `New`; handlers
+  never take the client from the event (forbidigo). A `Module` interface (name, slash commands,
+  listeners, background jobs, health) arrives with the module host (ADR 0003); until then follow the
+  same shape by convention: constructor in, listeners out, no hidden state.
 
 ## Dependencies and state
 
@@ -85,9 +85,9 @@ type DiscordAPI interface { /* 60 methods */ }
   wrapped at our boundary. Lower-case messages, no trailing punctuation (revive `error-strings`), no
   "failed to" (review).
 - Errors from our own packages may be returned as they are only from packages that wrap everything they
-  return; `.golangci.yml` lists them (`ignore-package-globs`, today `internal/store`). An error that comes
+  return; `.golangci.yml` lists them (`ignore-package-globs`, today `internal/db`, `internal/cases` and `internal/logpost`). An error that comes
   through an interface is wrapped at the call site, because the interface hides what produced it: a
-  consumer-side interface over Discord REST or the store is an adapter boundary, and wrapcheck checks it
+  consumer-side interface over Discord REST or another package's service is an adapter boundary, and wrapcheck checks it
   like an external call.
 
 ```go
@@ -110,7 +110,7 @@ return fmt.Errorf("failed to upsert message: %v", err)
 - When callers branch on a failure, export a sentinel (`var ErrNotFound = errors.New(...)`) or a typed
   error. Otherwise a wrapped error is enough.
 - On error, other results are zero values (review), unless the doc comment says what a partial result
-  means (`store.Messages` returns the rows read before a failure).
+  means (`modlog`'s `cachedMessages` returns the rows read before a failure).
 - No `(nil, nil)` (nilnil): "not found" is `(zero, false, nil)` or a sentinel.
 - No `panic` outside truly impossible states (forbidigo); `main` exits with `os.Exit(1)` after logging.
 

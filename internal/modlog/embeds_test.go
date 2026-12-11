@@ -10,7 +10,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/hazptr/kei-kun/internal/store"
+	"github.com/hazptr/kei-kun/internal/discordfmt"
 )
 
 func runes(s string) int { return len([]rune(s)) }
@@ -42,85 +42,6 @@ func fieldNames(e discord.Embed) []string {
 	return names
 }
 
-func TestTruncate(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   string
-		n    int
-		want string
-	}{
-		{"empty", "", 5, ""},
-		{"shorter", "héllo", 10, "héllo"},
-		{"exactly n runes", "héllo", 5, "héllo"},
-		{"cut, counting runes", "héllo world", 5, "héll…"},
-		{"only the mark fits", "héllo", 1, "…"},
-		{"wide characters", "日本語のテキスト", 4, "日本語…"},
-	}
-	for _, c := range cases {
-		got := Truncate(c.in, c.n)
-		if got != c.want {
-			t.Errorf("%s: Truncate(%q, %d) = %q, want %q", c.name, c.in, c.n, got, c.want)
-		}
-		if runes(got) > c.n {
-			t.Errorf("%s: Truncate(%q, %d) is %d runes", c.name, c.in, c.n, runes(got))
-		}
-	}
-}
-
-func TestQuote(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		in    string
-		limit int
-		want  string
-	}{
-		{"empty", "", 100, "*(no text)*"},
-		{"plain", "hi", 100, "```\nhi\n```"},
-		{"inner fence broken", "a```b", 100, "```\na`\u200b``b\n```"},
-		{"fits exactly", strings.Repeat("x", 12), 20, "```\n" + strings.Repeat("x", 12) + "\n```"},
-		{"one over", strings.Repeat("x", 13), 20, "```\n" + strings.Repeat("x", 11) + "…\n```"},
-	}
-	for _, c := range cases {
-		if got := Quote(c.in, c.limit); got != c.want {
-			t.Errorf("%s: Quote = %q, want %q", c.name, got, c.want)
-		}
-	}
-	for _, limit := range []int{9, 100, maxFieldValue, maxDescription - 200} {
-		if n := runes(Quote(strings.Repeat("y", 5000), limit)); n > limit {
-			t.Errorf("Quote at limit %d is %d runes", limit, n)
-		}
-	}
-}
-
-func TestDiscordEscape(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ name, in, want string }{
-		{"plain", "plain", "plain"},
-		{"underscore", "a_b", `a\_b`},
-		{"bold and underline", "*bold* __u__", `\*bold\* \_\_u\_\_`},
-		{"strike and spoiler", "~~s~~ ||spoiler||", `\~\~s\~\~ \|\|spoiler\|\|`},
-		{"code", "`code`", "\\`code\\`"},
-		{"quote", "> quote", `\> quote`},
-	}
-	for _, c := range cases {
-		if got := discordEscape(c.in); got != c.want {
-			t.Errorf("%s: discordEscape(%q) = %q, want %q", c.name, c.in, got, c.want)
-		}
-	}
-}
-
-func TestUserLine(t *testing.T) {
-	t.Parallel()
-	if got := userLine(42, ""); got != "<@42> (`42`)" {
-		t.Errorf("no name: %q", got)
-	}
-	if got := userLine(42, "a_b"); got != "<@42> a\\_b (`42`)" {
-		t.Errorf("escaped name: %q", got)
-	}
-}
-
 func TestHumanSize(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -145,13 +66,13 @@ func TestHumanSize(t *testing.T) {
 
 func TestAttachmentLines(t *testing.T) {
 	t.Parallel()
-	got := attachmentLines([]store.Attachment{{Filename: "a_b.png", URL: "https://cdn/a", Size: 2048}})
+	got := attachmentLines([]Attachment{{Filename: "a_b.png", URL: "https://cdn/a", Size: 2048}})
 	if got != "[a\\_b.png](https://cdn/a) (2.0 KB)\n" {
 		t.Errorf("one attachment: %q", got)
 	}
-	many := make([]store.Attachment, 50)
+	many := make([]Attachment, 50)
 	for i := range many {
-		many[i] = store.Attachment{Filename: "file.png", URL: "https://cdn.discordapp.com/attachments/1/2/file.png", Size: 1}
+		many[i] = Attachment{Filename: "file.png", URL: "https://cdn.discordapp.com/attachments/1/2/file.png", Size: 1}
 	}
 	if n := runes(attachmentLines(many)); n > maxFieldValue {
 		t.Errorf("attachment field is %d runes, limit %d", n, maxFieldValue)
@@ -160,15 +81,15 @@ func TestAttachmentLines(t *testing.T) {
 
 func TestEditEmbed(t *testing.T) {
 	t.Parallel()
-	cur := store.CachedMessage{MessageID: 77, ChannelID: 10, AuthorID: 5, AuthorTag: "u", Content: "after"}
+	cur := CachedMessage{MessageID: 77, ChannelID: 10, AuthorID: 5, AuthorTag: "u", Content: "after"}
 	cases := []struct {
 		name       string
-		old        *store.CachedMessage
+		old        *CachedMessage
 		wantBefore string
 	}{
 		{"uncached", nil, "*(not in cache)*"},
-		{"cached", &store.CachedMessage{Content: "before"}, "```\nbefore\n```"},
-		{"cached, was empty", &store.CachedMessage{}, "*(no text)*"},
+		{"cached", &CachedMessage{Content: "before"}, "```\nbefore\n```"},
+		{"cached, was empty", &CachedMessage{}, "*(no text)*"},
 	}
 	for _, c := range cases {
 		e := EditEmbed(c.old, cur, "https://discord.com/channels/1/10/77", at())
@@ -178,7 +99,7 @@ func TestEditEmbed(t *testing.T) {
 		if before.Value != c.wantBefore || after.Value != "```\nafter\n```" {
 			t.Errorf("%s: before %q after %q", c.name, before.Value, after.Value)
 		}
-		if e.Title != "Message edited" || e.Color != ColorYellow || e.Footer == nil || e.Footer.Text != "Message 77" {
+		if e.Title != "Message edited" || e.Color != discordfmt.ColorYellow || e.Footer == nil || e.Footer.Text != "Message 77" {
 			t.Errorf("%s: %+v", c.name, e)
 		}
 		if !strings.Contains(e.Description, "<#10>") || !strings.Contains(e.Description, "(https://discord.com/channels/1/10/77)") {
@@ -186,7 +107,7 @@ func TestEditEmbed(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("z", 5000)
-	e := EditEmbed(&store.CachedMessage{Content: long}, store.CachedMessage{Content: long}, "u", at())
+	e := EditEmbed(&CachedMessage{Content: long}, CachedMessage{Content: long}, "u", at())
 	for _, f := range e.Fields {
 		if runes(f.Value) > maxFieldValue {
 			t.Errorf("field %s is %d runes", f.Name, runes(f.Value))
@@ -207,12 +128,12 @@ func TestDeleteEmbed(t *testing.T) {
 		t.Errorf("footer: %+v", e.Footer)
 	}
 
-	m := &store.CachedMessage{AuthorID: 5, AuthorTag: "a_b", Content: "bye", CreatedAt: sent}
+	m := &CachedMessage{AuthorID: 5, AuthorTag: "a_b", Content: "bye", CreatedAt: sent}
 	e = DeleteEmbed(m, 10, 1, at())
 	if e.Description != "<@5> a\\_b (`5`) in <#10>, sent <t:1700000000:R>\n```\nbye\n```" || len(e.Fields) != 0 {
 		t.Errorf("cached without attachments: %+v", e)
 	}
-	m.Attachments = []store.Attachment{{Filename: "x.txt", URL: "u", Size: 2048}}
+	m.Attachments = []Attachment{{Filename: "x.txt", URL: "u", Size: 2048}}
 	m.Content = strings.Repeat("q", 6000)
 	e = DeleteEmbed(m, 10, 1, at())
 	if names := fieldNames(e); !slices.Equal(names, []string{"Attachments"}) {
@@ -225,12 +146,12 @@ func TestDeleteEmbed(t *testing.T) {
 
 func TestBulkDeleteMessage(t *testing.T) {
 	t.Parallel()
-	cached := []store.CachedMessage{
+	cached := []CachedMessage{
 		{MessageID: 1, AuthorID: 5, AuthorTag: "a", Content: "one", CreatedAt: time.Unix(0, 0)},
 		{MessageID: 2, AuthorID: 6, AuthorTag: "b", Content: "two", CreatedAt: time.Unix(1, 0)},
 		{
 			MessageID: 3, AuthorID: 6, AuthorTag: "b", Content: "three", CreatedAt: time.Unix(2, 0),
-			Attachments: []store.Attachment{{Filename: "f.png", URL: "https://cdn/f.png"}},
+			Attachments: []Attachment{{Filename: "f.png", URL: "https://cdn/f.png"}},
 		},
 	}
 	mc := BulkDeleteMessage(100, []snowflake.ID{1, 2, 3, 4}, cached, at())
@@ -254,11 +175,11 @@ func TestBulkDeleteMessage(t *testing.T) {
 
 func TestTranscript(t *testing.T) {
 	t.Parallel()
-	got := Transcript([]store.CachedMessage{
+	got := Transcript([]CachedMessage{
 		{AuthorID: 5, AuthorTag: "a", Content: "one", CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("x", 3600))},
 		{
 			AuthorID: 6, AuthorTag: "b", Content: "", CreatedAt: time.Unix(0, 0),
-			Attachments: []store.Attachment{{Filename: "f.png", URL: "https://cdn/f.png"}, {Filename: "g.txt", URL: "https://cdn/g.txt"}},
+			Attachments: []Attachment{{Filename: "f.png", URL: "https://cdn/f.png"}, {Filename: "g.txt", URL: "https://cdn/g.txt"}},
 		},
 	})
 	want := "[2026-01-02 02:04:05] a (5): one\n" +
@@ -284,14 +205,14 @@ func TestJoinEmbed(t *testing.T) {
 		wantColor int
 		wantNames []string
 	}{
-		{"old account", created.Add(365 * 24 * time.Hour), false, ColorGreen, []string{"Account created"}},
-		{"exactly seven days", created.Add(NewAccountAge), false, ColorGreen, []string{"Account created"}},
+		{"old account", created.Add(365 * 24 * time.Hour), false, discordfmt.ColorGreen, []string{"Account created"}},
+		{"exactly seven days", created.Add(NewAccountAge), false, discordfmt.ColorGreen, []string{"Account created"}},
 		{
-			"just under seven days", created.Add(NewAccountAge - time.Millisecond), false, ColorOrange,
+			"just under seven days", created.Add(NewAccountAge - time.Millisecond), false, discordfmt.ColorOrange,
 			[]string{"Account created", "New account"},
 		},
-		{"brand new", created.Add(time.Minute), false, ColorOrange, []string{"Account created", "New account"}},
-		{"bot", created.Add(365 * 24 * time.Hour), true, ColorGreen, []string{"Account created", "Bot"}},
+		{"brand new", created.Add(time.Minute), false, discordfmt.ColorOrange, []string{"Account created", "New account"}},
+		{"bot", created.Add(365 * 24 * time.Hour), true, discordfmt.ColorGreen, []string{"Account created", "Bot"}},
 	}
 	for _, c := range cases {
 		e := JoinEmbed(discord.User{ID: id, Username: "n", Discriminator: "0", Bot: c.bot}, c.now)
@@ -508,16 +429,16 @@ func TestModActionEmbed(t *testing.T) {
 		wantColor  int
 		wantFields []string
 	}{
-		{"ban", ModAction{Kind: "ban", Reason: "spam"}, "Member banned", ColorRed, []string{"Member", "Moderator", "Reason"}},
-		{"unban", ModAction{Kind: "unban"}, "Member unbanned", ColorGreen, []string{"Member", "Moderator", "Reason"}},
-		{"kick", ModAction{Kind: "kick"}, "Member kicked", ColorOrange, []string{"Member", "Moderator", "Reason"}},
+		{"ban", ModAction{Kind: "ban", Reason: "spam"}, "Member banned", discordfmt.ColorRed, []string{"Member", "Moderator", "Reason"}},
+		{"unban", ModAction{Kind: "unban"}, "Member unbanned", discordfmt.ColorGreen, []string{"Member", "Moderator", "Reason"}},
+		{"kick", ModAction{Kind: "kick"}, "Member kicked", discordfmt.ColorOrange, []string{"Member", "Moderator", "Reason"}},
 		{
 			"timeout",
 			ModAction{Kind: "timeout", Until: &until},
-			"Member timed out", ColorOrange,
+			"Member timed out", discordfmt.ColorOrange,
 			[]string{"Member", "Moderator", "Reason", "Until"},
 		},
-		{"untimeout", ModAction{Kind: "untimeout"}, "Timeout removed", ColorGreen, []string{"Member", "Moderator", "Reason"}},
+		{"untimeout", ModAction{Kind: "untimeout"}, "Timeout removed", discordfmt.ColorGreen, []string{"Member", "Moderator", "Reason"}},
 	}
 	for _, c := range cases {
 		c.action.TargetID, c.action.ModeratorID = 7, 9
