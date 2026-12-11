@@ -42,9 +42,9 @@ the full checks anyway.
 
 Every feature or fix starts with an architecture check against [architecture.md](architecture.md):
 
-1. Which package (module, from slice 0b) owns it?
-2. Which seams and shared types does it use (`db`, `cases`, `logpost`, `discordfmt`, config, the `Module` interface
-   once it exists)?
+1. Which package (module) owns it?
+2. Which seams and shared types does it use (`db`, `cases`, `logpost`, `discordfmt`, settings, the `core`
+   capabilities)?
 3. Does it need anything new from core (a shared type, a new seam, a schema change outside its own
    tables)?
 
@@ -63,6 +63,185 @@ The decision is recorded as an ADR ([adr/README.md](adr/README.md)) before the c
 
 Every branch or PR description states the result in one line: `Architecture check: fits as-is` or
 `Architecture check: needs ADR NNNN`.
+
+## Writing a module
+
+A feature is one package under `internal/` with a `Module`: `Name()` plus the optional capabilities from
+`internal/core` it needs. The host ([architecture.md](architecture.md#the-module-host)) finds them by
+type assertion, so assert each one at compile time; a method whose signature slips would otherwise be
+skipped silently.
+
+| Capability | Method | For |
+|---|---|---|
+| `core.Commander` | `Commands() []core.Command` | top-level slash commands; `Mount` registers every full path of `Create` and its autocomplete |
+| `core.Interactive` | `Components(r handler.Router)` | buttons, selects and modals, mounted under `/<name>`: a pattern `/again` matches the custom ID `/<name>/again` |
+| `core.Listener` | `Listen(s *core.Subscriptions)` | gateway events through `core.On(s, key, handler)` |
+| `core.Trigger` | `OnMessage(ctx, *core.Message) (core.Verdict, error)` | a step of the message chain (`main` declares the order) |
+| `core.Worker` | `Jobs() []core.Job` | background jobs for the process lifetime (`core.Every` for periodic ones) |
+| `core.Reporter` | `Health(ctx) core.Health` | its row in `/status` and the dashboard (answer within 2 s) |
+| `core.Limited` | `Limits() core.Limits` | its call timeout (default 30 s) and shard count (default `host.Config.Shards`) |
+
+Rules the host relies on:
+
+- **Keys order events.** Events with the same key reach the handler in gateway order, one at a time;
+  key what must not overtake each other (a message's create, edit and delete by channel; member events
+  by user). A nil key spreads events over the shards. Key functions run on the gateway loop: read a
+  field of the event and nothing else.
+- **Trigger and observer.** A module that is a chain step and also listens to `GuildMessageCreate`
+  gets each message on both paths, concurrently; don't rely on an order between them.
+- **State comes from the event.** A handler runs after later events may have changed disgo's cache, so
+  it takes what it needs from the event, its own store, or REST; it reads the cache only for data later
+  events don't change in ways it cares about (guild owner, role permissions).
+- **Discord through `New`.** Declare the calls you make in a small interface and take `client.Rest`,
+  `client.Caches` and the client (for `ID()`, read per use: it is 0 until READY) as arguments; never
+  `e.Client()` (forbidigo).
+- **Defer before slow work.** In an interaction, call `DeferCreateMessage` / `DeferUpdateMessage` before
+  any Discord call or unbounded work; a bounded DB read (well under 2 s) before answering directly or
+  opening a modal is fine, and a modal can't follow a defer. Return errors: the host logs them and
+  answers the user in the way the acknowledgement allows. After `DeferCreateMessage` that answer edits
+  the original response, so an error returned after you already edited it in replaces your text:
+  return nil once the user has the answer, and log what failed after it yourself.
+- **One handler per command path.** A `Mount` registers command and autocomplete handlers only
+  (components go in `Components`). Patterns match by prefix, so register each leaf path (or one
+  `/tag/{sub}` for all of them) rather than `/tag` before `/tag/create`; registration fails if a path
+  would reach a shorter path's handler.
+- **Settings per use.** Read `settings.Current()` once per handler call (one snapshot), or rebuild what
+  depends on it when it changes; never copy settings into a field in `New`. Each module's `Settings`
+  validates itself; shared settings come as `core.Source[core.Shared]`.
+- **Shadow mode never drops or claims.** A chain step that detects something in shadow mode logs it
+  and returns `core.Pass`.
+
+A minimal module that answers `/ping`, `!ping` and its button, and counts joins:
+
+```go
+// Package ping answers /ping, "!ping" and its button, and counts joins.
+package ping
+
+type Settings struct {
+	Shadow bool
+	Reply  string
+}
+
+func (s Settings) Validate() error {
+	if s.Reply == "" {
+		return errors.New("reply is empty")
+	}
+	return nil
+}
+
+type sender interface {
+	CreateMessage(channelID snowflake.ID, mc discord.MessageCreate,
+		opts ...rest.RequestOpt) (*discord.Message, error)
+}
+
+type Module struct {
+	rest     sender
+	settings core.Source[Settings]
+	log      *slog.Logger
+	joins    atomic.Int64
+}
+
+var (
+	_ core.Commander   = (*Module)(nil)
+	_ core.Interactive = (*Module)(nil)
+	_ core.Listener    = (*Module)(nil)
+	_ core.Trigger     = (*Module)(nil)
+)
+
+func New(r sender, s core.Source[Settings], log *slog.Logger) *Module {
+	return &Module{rest: r, settings: s, log: log.With(slog.String("module", "ping"))}
+}
+
+func (m *Module) Name() string { return "ping" }
+
+func (m *Module) Commands() []core.Command {
+	return []core.Command{{
+		Create: discord.SlashCommandCreate{Name: "ping", Description: "Check the bot answers"},
+		Mount: func(r handler.Router) {
+			r.SlashCommand("/ping", m.slash)
+		},
+	}}
+}
+
+// Answers at once: no I/O, so no defer.
+func (m *Module) slash(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	mc := discord.NewMessageCreate().
+		WithContent(m.settings.Current().Reply).
+		AddActionRow(discord.NewPrimaryButton("Again", "/ping/again")) // under /<name>/
+	if err := e.CreateMessage(mc); err != nil {
+		return fmt.Errorf("answer /ping: %w", err)
+	}
+	return nil
+}
+
+// Mounted under "/ping": this matches "/ping/again".
+func (m *Module) Components(r handler.Router) {
+	r.ButtonComponent("/again", func(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+		mu := discord.NewMessageUpdate().WithContent(m.settings.Current().Reply)
+		if err := e.UpdateMessage(mu); err != nil {
+			return fmt.Errorf("answer again: %w", err)
+		}
+		return nil
+	})
+}
+
+func (m *Module) Listen(s *core.Subscriptions) {
+	core.On(s,
+		func(e *events.GuildMemberJoin) snowflake.ID { return e.Member.User.ID },
+		func(_ context.Context, _ *events.GuildMemberJoin) error {
+			m.joins.Add(1)
+			return nil
+		})
+}
+
+func (m *Module) OnMessage(ctx context.Context, msg *core.Message) (core.Verdict, error) {
+	cfg := m.settings.Current() // one snapshot per use
+	if msg.Claimed != "" || msg.Event.Message.Content != "!ping" {
+		return core.Pass, nil
+	}
+	if cfg.Shadow {
+		m.log.InfoContext(ctx, "would reply")
+		return core.Pass, nil // shadow never claims or drops
+	}
+	_, err := m.rest.CreateMessage(msg.Event.ChannelID,
+		discord.NewMessageCreate().WithContent(cfg.Reply), rest.WithCtx(ctx))
+	if err != nil {
+		return core.Claim, fmt.Errorf("reply !ping: %w", err)
+	}
+	return core.Claim, nil
+}
+```
+
+Wiring in `cmd/kei-kun`, and a test of the step:
+
+```go
+p := ping.New(client.Rest, core.Fixed(cfg.Ping), log)
+err := h.Register(p) // and h.Chain(antispam, p, …)
+
+func TestOnMessage(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	ev := discordtest.GuildMessage(discordtest.Client(r), discord.Message{Content: "!ping"})
+	m := ping.New(r, core.Fixed(ping.Settings{Reply: "pong"}), slog.New(slog.DiscardHandler))
+
+	v, err := m.OnMessage(t.Context(), &core.Message{Event: ev})
+
+	if err != nil || v != core.Claim {
+		t.Errorf("got %v, %v; want Claim, nil", v, err)
+	}
+	if c := r.Created(); len(c) != 1 || c[0].Message.Content != "pong" {
+		t.Errorf("created = %+v, want one pong", c)
+	}
+}
+```
+
+Registration fails at start, not at the first event, for: a name outside `[a-z0-9-]` or taken (`chain`
+and `router` are reserved), an event the host doesn't support or whose intent the client doesn't
+request, a command path its `Mount` doesn't handle, that reaches a shorter path's handler or that an
+earlier mount already matches, a command route that would take a module's components or modals,
+negative limits, and repeated job names; `Chain` fails for a `Trigger` left out of it, and `Start` for
+a `Trigger` registered without a chain. A new kind of capability is a new optional interface with its
+own ADR.
 
 ## Testing
 
@@ -98,7 +277,8 @@ imports `db`. `TestTableOwners` there checks that each package's SQL only names 
 own (`-- owner:` lines).
 
 **Discord side effects** (bans, posts) are tested with `internal/discordtest`: `discordtest.Rest`
-records every REST call (method, IDs, audit log reason, whether a deadline was set, message and files)
+records every REST call (method, IDs, audit log reason, whether a deadline was set and whether
+the context had already ended, message and files; interaction edits through `Edits`)
 and fails chosen calls on request (`Fail`, `FailWhere`); `discordtest.Client(r)` is a real `bot.Client`
 around it whose caches hold the bot's own user, so `ID()` works; `GuildMessage`, `MemberJoin`,
 `AuditLogEntry`, … build the events disgo dispatches, and `Slash`/`Interaction` build interactions
@@ -109,6 +289,11 @@ Only their `newHarness` knows how a service is built: features take `discordtest
 `logpost.New(r, log)` for posts), `client.Caches` and the client itself (`ID()`) like `main` passes
 the real ones.
 Both helper packages are test-only (depguard rule `test-only`).
+
+**Modules** are tested by calling their handlers directly (`m.onDelete(ctx, ev)`, `m.OnMessage(ctx,
+msg)`) with `discordtest`. Dispatch (ordering, shards, drops, timeouts, the chain, interaction replies,
+shutdown) is covered once, by the tests of `internal/host`; a test that wants the whole path builds a
+real host with `host.Config{Inline: true}`, which runs each event to completion inside `OnEvent`.
 
 Conventions: table-driven tests, `t.Parallel()` where safe, helpers with `t.Helper()`, fakes over mocks,
 no sleeps. See [code-standard.md](code-standard.md#tests).

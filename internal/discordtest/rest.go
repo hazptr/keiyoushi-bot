@@ -25,6 +25,10 @@ const (
 	MethodAddBan        = "AddBan"
 	MethodDeleteBan     = "DeleteBan"
 	MethodUpdateMember  = "UpdateMember"
+	// MethodUpdateInteractionResponse edits an interaction's original response.
+	MethodUpdateInteractionResponse = "UpdateInteractionResponse"
+	// MethodCreateFollowupMessage sends an interaction follow-up.
+	MethodCreateFollowupMessage = "CreateFollowupMessage"
 )
 
 // Call is one recorded REST call. Only the fields the method takes are set.
@@ -39,7 +43,9 @@ type Call struct {
 	Reason string
 	// HasDeadline reports whether the call carried a context with a deadline (rest.WithCtx).
 	HasDeadline bool
-	// Message is set for CreateMessage; its files are read into Files.
+	// CtxDone reports whether the call's context (rest.WithCtx) had already ended.
+	CtxDone bool
+	// Message is set for CreateMessage and CreateFollowupMessage; its files are read into Files.
 	Message *discord.MessageCreate
 	Files   []File
 	// Member is set for UpdateMember.
@@ -60,6 +66,7 @@ type Rest struct {
 
 	mu     sync.Mutex
 	calls  []Call
+	edits  []discord.MessageUpdate
 	fails  []failure
 	nextID snowflake.ID
 }
@@ -102,6 +109,13 @@ func (r *Rest) Methods() []string {
 	return out
 }
 
+// Edits returns the successful UpdateInteractionResponse edits in order.
+func (r *Rest) Edits() []discord.MessageUpdate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]discord.MessageUpdate(nil), r.edits...)
+}
+
 // Created returns the recorded CreateMessage calls in order.
 func (r *Rest) Created() []Call {
 	var out []Call
@@ -115,7 +129,7 @@ func (r *Rest) Created() []Call {
 
 // record stores c and returns the injected error for it, if any.
 func (r *Rest) record(c Call, opts []rest.RequestOpt) error {
-	c.Reason, c.HasDeadline = inspect(opts)
+	c.Reason, c.HasDeadline, c.CtxDone = inspect(opts)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, c)
@@ -175,13 +189,40 @@ func (r *Rest) UpdateMember(guildID, userID snowflake.ID, mu discord.MemberUpdat
 	return &discord.Member{User: discord.User{ID: userID}, GuildID: guildID}, nil
 }
 
+// UpdateInteractionResponse records the edit of the original response.
+func (r *Rest) UpdateInteractionResponse(_ snowflake.ID, _ string, mu discord.MessageUpdate,
+	opts ...rest.RequestOpt,
+) (*discord.Message, error) {
+	if err := r.record(Call{Method: MethodUpdateInteractionResponse}, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.edits = append(r.edits, mu)
+	return &discord.Message{}, nil
+}
+
+// CreateFollowupMessage records the follow-up and returns it with a new ID.
+func (r *Rest) CreateFollowupMessage(_ snowflake.ID, _ string, mc discord.MessageCreate,
+	opts ...rest.RequestOpt,
+) (*discord.Message, error) {
+	if err := r.record(Call{Method: MethodCreateFollowupMessage, Message: &mc}, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.nextID++
+	id := r.nextID
+	r.mu.Unlock()
+	return &discord.Message{ID: id, Content: mc.Content}, nil
+}
+
 // inspect applies request options to a scratch request config and reads back the audit log
-// reason and whether a context with a deadline was given. disgo's config type is unexported,
+// reason, whether a context with a deadline was given and whether it had ended. disgo's config type is unexported,
 // so this goes through reflection; if disgo changes it, this panics in every test that records
 // a call, which is the loud failure wanted.
-func inspect(opts []rest.RequestOpt) (reason string, hasDeadline bool) {
+func inspect(opts []rest.RequestOpt) (reason string, hasDeadline, ctxDone bool) {
 	if len(opts) == 0 {
-		return "", false
+		return "", false, false
 	}
 	cfg := reflect.New(reflect.TypeOf(opts[0]).In(0).Elem())
 	rq := &http.Request{Header: http.Header{}, URL: &url.URL{}}
@@ -191,6 +232,7 @@ func inspect(opts []rest.RequestOpt) (reason string, hasDeadline bool) {
 	}
 	if ctx, ok := cfg.Elem().FieldByName("Ctx").Interface().(context.Context); ok && ctx != nil {
 		_, hasDeadline = ctx.Deadline()
+		ctxDone = ctx.Err() != nil
 	}
 	// WithReason query-escapes the reason and turns the escaped spaces back into spaces.
 	raw := rq.Header.Get("X-Audit-Log-Reason")
@@ -198,5 +240,5 @@ func inspect(opts []rest.RequestOpt) (reason string, hasDeadline bool) {
 	if err != nil {
 		reason = raw
 	}
-	return reason, hasDeadline
+	return reason, hasDeadline, ctxDone
 }

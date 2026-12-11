@@ -50,9 +50,10 @@ make the change on your own: write a proposal and get an [ADR](adr/README.md) de
   with `decide.go` and `embeds.go`.
 - A feature reaches Discord through interfaces it declares with only the calls it makes, satisfied by
   the disgo client's `Rest`, `Caches` and the client itself (`ID()`), all passed to `New`; handlers
-  never take the client from the event (forbidigo). A `Module` interface (name, slash commands,
-  listeners, background jobs, health) arrives with the module host (ADR 0003); until then follow the
-  same shape by convention: constructor in, listeners out, no hidden state.
+  never take the client from the event, gateway or interaction (forbidigo; the interaction reply
+  helpers such as `CreateFollowupMessage` are allowed). A feature is a `core.Module` with the optional
+  capabilities it needs, each asserted at compile time (`var _ core.Listener = (*Module)(nil)`):
+  [development.md](development.md#writing-a-module).
 
 ## Dependencies and state
 

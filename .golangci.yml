@@ -138,13 +138,17 @@ linters:
         - pattern: ^panic$
           msg: return an error (main exits with os.Exit; a truly impossible state gets a scoped nolint)
         # Handlers take the REST client, caches and identity they use through New (ADR 0003).
-        # Matches gateway events (events.X, gwext.X); interaction events of the handler package and
-        # their helpers stay allowed.
+        # Matches gateway events (events.X, gwext.X) and the router's interaction events
+        # (handler.X); their reply helpers (CreateMessage, UpdateInteractionResponse,
+        # CreateFollowupMessage, ...) stay allowed: they use the client internally.
         - pattern: ^events\..+\.Client$
           pkg: ^github\.com/disgoorg/disgo/events$
           msg: take what the handler needs through New (consumer-side interfaces), not from the event
         - pattern: ^gwext\..+\.Client$
           pkg: ^github\.com/hazptr/kei-kun/internal/gwext$
+          msg: take what the handler needs through New (consumer-side interfaces), not from the event
+        - pattern: ^handler\.(InteractionEvent|CommandEvent|ComponentEvent|AutocompleteEvent|ModalEvent)\.Client$
+          pkg: ^github\.com/disgoorg/disgo/handler$
           msg: take what the handler needs through New (consumer-side interfaces), not from the event
 
     depguard:
@@ -173,6 +177,13 @@ linters:
               desc: features don't import each other; move shared code to a shared package
             - pkg: github.com/hazptr/kei-kun/internal/modlog$
               desc: features don't import each other; move shared code to a shared package
+        # The host runs modules; only cmd/kei-kun wires it (ADR 0003). Tests may build one.
+        host-from-main:
+          list-mode: lax
+          files: ["**/internal/**", "!$test"]
+          deny:
+            - pkg: github.com/hazptr/kei-kun/internal/host$
+              desc: only cmd/kei-kun and tests import the host; modules depend on core
         # Test helpers: fakes and throwaway databases never reach the binary.
         test-only:
           list-mode: lax

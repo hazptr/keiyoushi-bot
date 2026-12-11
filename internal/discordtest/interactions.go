@@ -14,6 +14,9 @@ import (
 type Response struct {
 	Type discord.InteractionResponseType
 	Data discord.InteractionResponseData
+	// HasDeadline and CtxDone describe the context the response was sent with, as in Call.
+	HasDeadline bool
+	CtxDone     bool
 }
 
 // Responses records what an interaction answered through its Respond function. It is safe
@@ -41,11 +44,12 @@ func (r *Responses) All() []Response {
 }
 
 func (r *Responses) respond(t discord.InteractionResponseType, data discord.InteractionResponseData,
-	_ ...rest.RequestOpt,
+	opts ...rest.RequestOpt,
 ) error {
+	_, hasDeadline, ctxDone := inspect(opts)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.all = append(r.all, Response{Type: t, Data: data})
+	r.all = append(r.all, Response{Type: t, Data: data, HasDeadline: hasDeadline, CtxDone: ctxDone})
 	return r.fail
 }
 

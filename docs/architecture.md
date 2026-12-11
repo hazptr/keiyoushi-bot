@@ -29,6 +29,8 @@ On start, `cmd/kei-kun/main.go`:
 | `cmd/kei-kun` | Config from the environment, wiring, process lifecycle, `/status` command. The only place that knows every feature. | everything below |
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)). `decide.go` is pure logic; `antispam.go` is the event listener and side effects; `queries.go` owns `honeypot_hits`. | `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)). `embeds.go` builds embeds (pure); `modlog.go` handles events and the purge job; `queries.go` owns `message_cache`. | `db`, `logpost`, `discordfmt`, `gwext` |
+| `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
+| `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). Built in `0b-host`; modules move onto it in `0b-modules`. | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. | `db` |
 | `internal/logpost` | Posting to log channels: splits embeds into messages of 10, pings nobody unless the post says so, a zero channel is off, failures are logged here. Sends synchronously for now (queues and coalescing come with the module host, ADR 0003). | disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
@@ -52,7 +54,7 @@ Packages under `internal/` are in one of two layers:
 
 - **Feature packages** (`antispam`, `modlog`; later `mod`, `tags`, …) each own one feature: its
   listeners, commands, jobs and decision logic.
-- **Shared packages** (`db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
+- **Shared packages** (`core`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
   provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
 
@@ -62,10 +64,13 @@ A feature may import shared packages, never another feature. A shared package ne
 list. When two features need the same code, it moves down into a shared package rather than one feature
 importing the other.
 
-**Coming in slice 0b** ([ADR 0003](adr/0003-module-architecture.md)): a `Module` interface (name, slash
-commands, event listeners, background jobs, health) that each feature package implements, a host that
-dispatches events to modules in order per key, and a thin core package for shared types. `cmd/kei-kun`
-will then only wire modules together.
+`internal/host` sits beside `cmd/kei-kun`, above both layers: it imports `core` and no feature, and
+only `cmd/kei-kun` and tests import it. Features depend on `core`, never on the host.
+
+**Slice 0b in progress** ([ADR 0003](adr/0003-module-architecture.md)): `core` and `host` exist;
+`antispam` and `modlog` become modules and `cmd/kei-kun` only wires modules together in `0b-modules`.
+Until then the binary runs the event flow below; [the module host](#the-module-host) describes the
+flow after.
 
 ## Event flow
 
@@ -82,7 +87,56 @@ dispatched asynchronously, so listeners run concurrently and events for the same
 ordered with respect to each other. disgo hands listeners no context: each listener creates its own
 bounded one per event (30 s in `modlog`, 1 min in `antispam`).
 
-## Database
+### The module host
+
+From `0b-modules`, disgo runs events synchronously and the host is its only listener:
+
+```
+Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order)
+                      └──> host.OnEvent    drops other guilds, never blocks
+                             ├──> module shards     per subscriber: shard hash(key), bounded FIFO
+                             ├──> chain shards      GuildMessageCreate, by author: steps in order
+                             └──> router            interactions, one goroutine each
+```
+
+- *- **Shards.** Each module with subscriptions has `Shards` goroutines (default 8, per module with
+  `core.Limited`), each with a FIFO of `MaxQueue / Shards` (default 10 000 per module, never more
+  shards than that). Events with the same non-zero key go to the same shard, picked by a mixing hash so
+  real snowflakes spread, and run in gateway order, one at a time; a zero or nil key goes round-robin
+  to the next shard with room. A full queue drops the event for that module only, counts it, warns at
+  most once a minute (drops in between are logged a minute later or at shutdown), and the module
+  reports Degraded for a minute after the last drop.
+- **Contexts.** `Start(ctx)` derives the module context from `ctx` without its cancellation; each call
+  gets a timeout from it, starting when the shard picks the event up (`core.Limits.Timeout`, default
+  30 s). Every handler, chain step, interaction and job runs under `recover`; an error or panic is
+  logged once with the module and event and counted in the module's health. `Start` fails for a
+  `Trigger` without a chain, a second `Start`, or after `Shutdown`.
+- **The chain** (`h.Chain(antispam, tags, autoresp, levels)`) runs the `Trigger` steps in order per
+  message: the first `Claim` wins and later steps see it in `Message.Claimed` (the host owns it and
+  resets it before each step); `Drop` stops the chain; an error keeps the step's verdict, a panic or
+  unknown verdict counts as `Pass`. Plain listeners on `GuildMessageCreate` are observers and see every
+  message, dropped ones too, concurrently with the chain (a module that is both gets it on both paths).
+  The chain's health row, `chain`, counts the messages it handled and its own queue drops. Order across
+  modules isn't guaranteed, only within the chain.
+- **Interactions.** Each `Command` is mounted in its own router group and each `Interactive` module
+  under `/<name>`. Registration fails unless every path of a command's `Create` reaches the handler
+  registered for exactly that path in its group (not a shorter one, which would take it by prefix) and
+  no earlier route takes it or its autocomplete, and fails if a command route would take a module's
+  components or modals. A middleware per mount sets the context (module context, the command's
+  `Timeout` or the module's; 2 s for autocomplete), records the acknowledgement and recovers panics. On
+  an error or panic it answers on a fresh 5 s context: an ephemeral message if nothing was sent, an edit
+  of the original response after `DeferCreateMessage`, an ephemeral follow-up after
+  `DeferUpdateMessage` or an answer; autocomplete gets no choices. Paths nobody handles (stale buttons)
+  get "This no longer works", counted in the `router` health row.
+- **Health** gives a row per module (its `Reporter`, bounded to 2 s, plus what the host measured and
+  any call running for 10 s or more), then `chain` and `router`.
+- **Shutdown(ctx)** stops intake and cancels the jobs, then waits for shards, interactions and jobs.
+  If `ctx` ends first it cancels the module context, discards what is still queued (counted and logged
+  per module) and returns an error naming the calls still running; with nothing running or queued it
+  just finishes. Job owners (`logpost`, the scheduler) keep accepting work after their job's context
+  ends, since the shards drain after it.
+
+Database
 
 Postgres 17, accessed with pgx v5. The schema lives in `internal/db/migrations/*.sql`, one sequence
 embedded in the binary and applied with goose at start. A migration is never edited once it has been
@@ -118,12 +172,14 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
 1. **Architecture check first** ([development.md](development.md#architecture-check)): which package owns
    the feature, which seams and shared types it uses, whether it needs anything new from core. If a cleaner
    result needs an architecture change, propose it and get an ADR decided before writing the feature.
-2. Put the feature in its own `internal/<feature>` package: pure decision code in its own file with
+2. Put the feature in its own `internal/<feature>` package, written as a module
+   ([development.md](development.md#writing-a-module)): pure decision code in its own file with
    table tests, the listener/command code next to it, its queries in its own `queries.go` with
    integration tests (`internal/testdb`), and the Discord calls it makes behind interfaces it declares.
 3. Schema changes: a new migration file starting with `-- owner: <package>`.
 4. Configuration: parse and validate in `cmd/kei-kun/config.go`, document in `.env.example` and
    [configuration.md](configuration.md).
-5. Wire it in `cmd/kei-kun/main.go` (listener, commands, background jobs with the process context).
+5. Wire it in `cmd/kei-kun/main.go`: build it with its dependencies and register it with the host (until
+   `0b-modules` lands, the slice-1 features are still wired by hand there).
 6. Respect shadow mode if it acts on members or messages.
 7. Write `docs/<feature>.md`: behaviour, commands, config, permissions, failure behaviour, shadow mode.

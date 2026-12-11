@@ -198,7 +198,7 @@ func statusCommand(cfg Config, counter cacheCounter, started time.Time) handler.
 			AddField("Up since", discordfmt.Relative(started), true).
 			AddField("Database", dbState, true).
 			AddField("Cached messages", fmt.Sprint(cached), true).
-			AddField("Gateway ping", e.Client().Gateway.Latency().Round(time.Millisecond).String(), true)
+			AddField("Gateway ping", e.Client().Gateway.Latency().Round(time.Millisecond).String(), true) //nolint:forbidigo // /status becomes a module in 0b-modules
 		return e.CreateMessage(discord.NewMessageCreate().WithEmbeds(embed).WithEphemeral(true))
 	}
 }

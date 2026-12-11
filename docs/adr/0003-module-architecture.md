@@ -69,7 +69,7 @@ concurrency and per-key order. Two ways to do (3):
 - *(3a) ready-list scheduler*: per-key FIFOs and a list of ready keys shared by N workers. No
   head-of-line blocking between keys, but more code (re-queueing, fairness, accounting).
 - *(3b) hash sharding*: N goroutines per module, each with a bounded FIFO; an event goes to shard
-  `key % N`, zero-key events round-robin. Same order guarantee, a few dozen lines; a slow call delays
+  `hash(key) % N` (a mixer: a snowflake's low bits barely vary), zero-key events round-robin. Same order guarantee, a few dozen lines; a slow call delays
   the other keys on its shard.
 
 **C. Discord REST seams.** (1) Pass `rest.Rest`: ~200 methods to fake. (2) One shared narrow client in
@@ -157,12 +157,21 @@ func On[E bot.Event](s *Subscriptions,
 	key func(E) snowflake.ID,
 	h func(ctx context.Context, e E) error)
 
-// Timeout bounds each call of this module's handlers,
-// from when its shard starts it (default 30 s).
-func (s *Subscriptions) Timeout(d time.Duration)
+```
 
-// Shards overrides host.Config.Shards for this module.
-func (s *Subscriptions) Shards(n int)
+Limits are one optional capability for any module kind (amended in `0b-host`):
+
+```go
+// Limited sets a module's dispatch limits.
+type Limited interface{ Limits() Limits }
+
+type Limits struct {
+	// Timeout bounds each handler, step and component
+	// call, from when it starts (default 30 s).
+	Timeout time.Duration
+	// Shards overrides host.Config.Shards.
+	Shards int
+}
 ```
 
 Keys are snowflakes, unique across kinds, so a module can key some events by channel and others by
@@ -297,7 +306,7 @@ func (h *Host) Register(mods ...core.Module) error
 func (h *Host) Chain(steps ...core.Trigger) error
 func (h *Host) Commands() []discord.ApplicationCommandCreate
 func (h *Host) OnEvent(ev bot.Event) // never blocks
-func (h *Host) Start(ctx context.Context)
+func (h *Host) Start(ctx context.Context) error
 func (h *Host) Shutdown(ctx context.Context) error
 func (h *Host) Health(ctx context.Context) []core.ModuleHealth
 ```
@@ -307,7 +316,8 @@ func (h *Host) Health(ctx context.Context) []core.ModuleHealth
 - **Supported events** are a table in `host`: event type → guild accessor → intent. `Register` fails
   for a type not in it, or one whose intent isn't in `Config.Intents`.
 - **Shards.** Each module has `Shards` goroutines, each with a FIFO bounded at
-  `MaxQueue / Shards`. Same key, same shard: in order, one at a time. The timeout starts when the shard
+  `MaxQueue / Shards`. A key picks its shard through a mixing hash, so real snowflakes spread.
+  Same key, same shard: in order, one at a time. The timeout starts when the shard
   picks the event up; time queued costs none.
 - **Full queue**: the event is dropped for that module only and counted; one warning per minute with
   the count; the module is Degraded while it drops. The gateway never waits.
@@ -492,6 +502,9 @@ Behaviour-preserving: same embeds, Discord calls and rows. Three branches, one o
    assertions tighten from "any error-level record" to exact counts. Those three are the planned test
    changes (coalescing being the one intended behaviour difference); the step-1 and moved table tests
    otherwise keep their expectations, and any other changed expectation stops the step.
+   Shutdown cancels job contexts before the shards drain, so `logpost` and the scheduler keep
+   accepting work (enqueues, scheduled actions) after their job's context ends, and drain it after
+   the host.
 
 Intended differences: events for one key no longer overtake each other; log posts are coalesced
 (up to 10 embeds per message); shutdown drains; `/status` gains a line per module. A live smoke test
@@ -661,6 +674,16 @@ func TestOnMessage(t *testing.T) {
 }
 ```
 
+### Known future contract changes
+
+Not decided here; each needs its own ADR when it is wanted:
+
+- **Context-menu commands** (user and message commands): `Command` holds a `SlashCommandCreate`, so
+  they need a new field or capability, and the route check its own path rules.
+- **A change signal on `Source`**: D0's live settings will want modules to rebuild what depends on a
+  snapshot (the duplicate `Detector`'s window, a job's interval) when it changes, rather than polling
+  `Current()`.
+
 ## Consequences
 
 - A feature is one package that `main` builds and registers; it touches no other feature, no
@@ -712,3 +735,19 @@ func TestOnMessage(t *testing.T) {
   package names for tables whose package doesn't exist yet (§4).
 - 2026-12-11, `0b-seams` review: `Enqueue` takes a `ctx` that bounds only the enqueue (§3); the
   `0b-modules` list gains the injected clock and exact error-log counts (§7).
+- 2026-12-11, `0b-host` review:
+  - **Sharding hashes the key.** `key % N` crowded real snowflakes onto a couple of shards (their low
+    bits are a per-process increment, nearly always 0 or 1); the host mixes the key first (§2).
+  - **`Start` returns an error**: a registered `Trigger` without a chain, a second `Start`, or
+    `Start` after `Shutdown`. This is how "a Trigger left out of the chain fails at start" is kept.
+  - **Limits are `core.Limited`** (`Limits() core.Limits`: `Timeout`, `Shards`), one optional
+    capability for any module kind, instead of `Subscriptions.Timeout`/`Shards`, which only a
+    `Listener` could set (§1). Component and modal calls use the module's `Timeout` too.
+  - **Registration also fails** for a command path that reaches the handler of a shorter path in
+    its own `Mount` (patterns match by prefix), for an earlier route taking a path's autocomplete,
+    and for a command route that would take a module's components or modals (`/<name>/…`, or a
+    catch-all). `Mount` registers command and autocomplete handlers only.
+  - **Health** gains a `router` row (interactions nobody handles, counted), a field for a call
+    running 10 s or more, and a 2 s bound on each `Reporter`; `chain` and `router` are reserved
+    names. Drops not yet warned about are logged a minute after the last warning (by the next
+    successful enqueue or `Health`) and at `Shutdown`.
