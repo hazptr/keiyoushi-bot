@@ -1,6 +1,6 @@
 # 0003. Module architecture, event dispatch and the rename to kei-kun
 
-- Status: Proposed
+- Status: Accepted (2026-12-11)
 - Date: 2026-12-11
 - Deciders: the maintainer
 
