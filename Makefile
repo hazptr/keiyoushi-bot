@@ -13,9 +13,11 @@ SQLC := GOTOOLCHAIN=$(GO_TOOLCHAIN) CGO_ENABLED=0 go run github.com/sqlc-dev/sql
 IMAGE ?= kei-kun
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: all generate generate-check fmt fmt-check vet lint test test-db build docker clean hooks help
+.PHONY: all generate generate-check fmt fmt-check vet lint test test-db build docker clean hooks help \
+	web-install web-lint web-fmt web-test web-build dev-web
 
-all: lint test build
+## all: Go lint, test and build, then the same for web/ (needs Node and pnpm)
+all: lint test build web-lint web-test web-build
 
 ## generate: regenerate the query code from the queries.sql files and the migrations (sqlc.yaml)
 generate:
@@ -57,14 +59,39 @@ build:
 docker:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
-## hooks: use scripts/hooks (pre-commit: format and lint staged Go files)
+## web-install: install web/'s dependencies from the lockfile (pnpm at package.json's packageManager)
+web-install:
+	cd web && pnpm install --frozen-lockfile
+
+## web-lint: Biome (format, imports, lint) and tsc --noEmit on web/
+web-lint:
+	cd web && pnpm exec biome ci . && pnpm exec tsc --noEmit
+
+## web-fmt: rewrite web/ files with Biome (format, import order, safe fixes)
+web-fmt:
+	cd web && pnpm exec biome check --write .
+
+## web-test: Vitest
+web-test:
+	cd web && pnpm exec vitest run
+
+## web-build: the SPA into web/dist
+web-build:
+	cd web && pnpm exec vite build
+
+## dev-web: Vite dev server on 127.0.0.1:5173, /api and /auth proxied to the bot on 127.0.0.1:8080
+dev-web:
+	cd web && pnpm exec vite
+
+## hooks: use scripts/hooks (pre-commit: format and lint staged Go and web/ files)
 hooks:
 	git config core.hooksPath scripts/hooks
 	@echo "hooks installed: $$(git config core.hooksPath)"
 
-## clean: remove the built binary
+## clean: remove the built binary and web/dist
 clean:
 	rm -f kei-kun
+	rm -rf web/dist
 
 ## help: list targets
 help:

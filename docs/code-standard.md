@@ -209,6 +209,41 @@ Functions stay small enough to read in one go: cyclomatic complexity ≤ 15 (cyc
 complexity ≤ 20 (gocognit), nesting complexity ≤ 4 (nestif), at most 80 lines and 50 statements
 (funlen). Split by meaning, not at arbitrary lines. Test files are exempt from the size caps.
 
+## Web
+
+The dashboard's front end in `web/` ([ADR 0006](adr/0006-dashboard-web-foundation.md) §11–12).
+`make web-lint` enforces the mechanical part (Biome's rule names in parentheses), the pre-commit hook
+and CI run it.
+
+- TypeScript strict (tsc): `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
+  `noImplicitOverride`, `noFallthroughCasesInSwitch`, `verbatimModuleSyntax`, no unused locals or
+  parameters. `tsc --noEmit` is part of lint: Vite only strips types.
+- Biome formats (two spaces, 100 columns, double quotes) and orders imports; `make web-fmt` applies
+  both. Lint is Biome's recommended set plus: no `any` (noExplicitAny), no non-null assertions
+  (noNonNullAssertion), no `console` (noConsole), exhaustive hook dependencies
+  (useExhaustiveDependencies), no floating or misused promises (noFloatingPromises,
+  noMisusedPromises). Generated files in `src/api/gen/` are formatted by their generator, not Biome,
+  and still type-checked.
+- No inline script, ever: no `dangerouslySetInnerHTML` (noDangerouslySetInnerHtml), no `eval`,
+  `new Function` or string timers (noGlobalEval, noImpliedEval), no `<script>` in `index.html` but
+  the module entry (the build fails on one without `src`). The server's CSP (`script-src 'self'`, no
+  nonce) refuses anything else.
+- No HTML from strings: no `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
+  `document.write` or setting a script's `textContent` (review: Biome doesn't catch them).
+- Every request goes through the API client, which adds the CSRF header and turns the error envelope
+  into typed errors (review); no `fetch` elsewhere. GET never changes state (review).
+- Nothing loads from a CDN at run time: scripts, styles and fonts are bundled; the only outside origin
+  is Discord's CDN for avatars and emoji (`img-src`).
+- Components get what they need (the API client among it) from props or React context, so tests pass
+  a fake (review).
+- User-facing text is explicit and direct: name the thing and its state ("Shadow mode: on", "Not
+  staff."); no subtext under page, section or card headers; field help is one short line (review).
+- Tests (Vitest, Testing Library on jsdom): query by role and accessible name, not by class or test
+  ID; fakes passed in, no `fetch` mocks (review).
+- Dependencies: exact versions, lockfile committed, no install or build scripts (`allowBuilds` empty),
+  7-day release hold. A new dependency names its reason in the branch description; a runtime one
+  needs the maintainer's yes.
+
 ## Commits
 
 - One logical change per commit; a branch lands as one or two commits (the change, and optionally a

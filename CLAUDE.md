@@ -62,7 +62,8 @@ make lint      # format check, go vet, golangci-lint (pinned)
 make test      # unit tests, -race (DB tests skip)
 make test-db   # all tests against a throwaway Postgres container (compose's version)
 make docker    # production image
-make hooks     # once per clone: pre-commit format + lint (+ generated-code check)
+make hooks     # once per clone: pre-commit format + lint (+ generated-code check, + web/)
+make web-lint web-test web-build  # dashboard front end (Node + pnpm, docs/development.md#web-front-end)
 ```
 
 ## Private docs

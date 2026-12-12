@@ -4,3 +4,8 @@
 !README.md
 compose.yaml
 backups/
+private-docs/
+web/node_modules/
+web/dist/
+web/.env*
+web/coverage/

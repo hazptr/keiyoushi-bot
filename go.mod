@@ -4,6 +4,9 @@ go 1.27
 
 toolchain go1.27.5
 
+// The dashboard front end: no Go, and web/node_modules may hold .go files of npm packages.
+ignore ./web
+
 require (
 	github.com/disgoorg/disgo v0.20.0
 	github.com/disgoorg/omit v1.0.0

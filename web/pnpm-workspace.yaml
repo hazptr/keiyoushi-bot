@@ -1,0 +1,7 @@
+# Supply chain (ADR 0006 §12). No dependency runs an install or build script: an entry here needs a
+# comment saying why it must.
+allowBuilds: {}
+# New versions are held back 7 days (in minutes) before pnpm resolves them.
+minimumReleaseAge: 10080
+# `pnpm add` writes exact versions; the lockfile pins the rest.
+saveExact: true

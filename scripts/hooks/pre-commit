@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Pre-commit: the generated-code check when queries or migrations are staged, then format check
-# and lint of the Go packages with staged changes.
+# Pre-commit: the generated-code check when queries or migrations are staged, format check and
+# lint of the Go packages with staged changes, then Biome and tsc when web/ files are staged.
 # Installed by `make hooks`. Bypass once with `git commit --no-verify` (CI still checks).
 # It checks the working-tree version of the staged files, so stage what you lint.
 set -euo pipefail
@@ -16,6 +16,29 @@ if git diff --cached --name-only -- '*.sql' sqlc.yaml Makefile '*/internal/queri
 	# The check reads the working tree: generated files must also be staged as they are there.
 	if ! git diff --quiet -- '*/internal/queries/*.go'; then
 		echo "pre-commit: generated query files have unstaged changes; stage them" >&2
+		exit 1
+	fi
+fi
+
+# web/ (ADR 0006 §12): any staged change there, deletions and renames included, runs tsc on the
+# whole project (types cross files); Biome checks the staged files that still exist.
+if git diff --cached --name-only -- web/ | grep -q .; then
+	if ! command -v pnpm >/dev/null; then
+		echo "pre-commit: pnpm not found; install the version in web/package.json's packageManager (docs/development.md#setup)" >&2
+		exit 1
+	fi
+	if [ ! -d web/node_modules ]; then
+		echo "pre-commit: web/node_modules is missing; run 'make web-install' (or commit with --no-verify; CI still checks)" >&2
+		exit 1
+	fi
+	mapfile -t webfiles < <(git diff --cached --name-only --diff-filter=ACMR -- web/ | sed 's|^web/||')
+	if [ ${#webfiles[@]} -gt 0 ] &&
+		! (cd web && pnpm exec biome ci --files-ignore-unknown=true --no-errors-on-unmatched -- "${webfiles[@]}"); then
+		echo "pre-commit: Biome failed (see above); 'make web-fmt' fixes formatting and import order" >&2
+		exit 1
+	fi
+	if ! (cd web && pnpm exec tsc --noEmit); then
+		echo "pre-commit: tsc failed (see above)" >&2
 		exit 1
 	fi
 fi

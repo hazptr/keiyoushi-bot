@@ -8,6 +8,9 @@
 - Nothing else to install: `make lint`, `make fmt` and `make generate` build the pinned golangci-lint
   and sqlc with `go run` (cached after the first run; sqlc runs without cgo, so no C compiler).
 - `make hooks` once per clone to enable the pre-commit hook.
+- Only for the dashboard's front end (`web/`): Node at the version in `web/.node-version` and pnpm
+  at the version `web/package.json`'s `packageManager` names
+  (`npm install --global --ignore-scripts pnpm@<that version>`), then `make web-install`. Go work never needs them.
 
 To run the bot locally, see [setup.md](setup.md); configuration is in [configuration.md](configuration.md).
 
@@ -24,9 +27,17 @@ To run the bot locally, see [setup.md](setup.md); configuration is in [configura
 | `make test` | `go test -race ./...`. Database tests skip. |
 | `make test-db` | Every test, including database integration tests, against a throwaway Postgres container of the version `compose.yaml` pins (`kei-kun-test-<pid>-<n>`, tmpfs storage, removed afterwards even on failure). Extra `go test` flags: `scripts/test-db.sh -run TestX ./internal/modlog`. |
 | `make build` | Static binary `./kei-kun` with the version from `git describe`. |
-| `make docker` | The production image, tagged `kei-kun:<version>` and `:latest`. |
+| `make docker` | The production image, tagged `kei-kun:<version>` and `:latest`. Its first stage builds the SPA into `/web`. |
+| `make web-install` | Installs `web/`'s dependencies from the lockfile (`pnpm install --frozen-lockfile`). |
+| `make web-lint` | `biome ci` (format, import order, lint) and `tsc --noEmit` on `web/`. CI runs it in the web job. |
+| `make web-fmt` | Rewrites `web/` files with Biome (format, import order, safe fixes). |
+| `make web-test` | `vitest run`. |
+| `make web-build` | The SPA into `web/dist`. |
+| `make dev-web` | The Vite dev server on `127.0.0.1:5173` ([below](#web-front-end)). |
 | `make hooks` | Points git at `scripts/hooks`. |
 | `make help` | Lists targets. |
+
+`make lint` and `make test` are Go-only; `make all` adds `web-lint`, `web-test` and `web-build`.
 
 ## Code standard
 
@@ -37,9 +48,41 @@ reviewers check the rest.
 
 `make hooks` sets `core.hooksPath` to `scripts/hooks`. The pre-commit hook runs `make generate-check`
 when a `.sql` file, `sqlc.yaml` or generated query code is staged, then, on the staged `.go` files
-only, the format check on those files and golangci-lint on their packages. It checks the files
-as they are in the working tree, so stage what you lint. `git commit --no-verify` skips it; CI runs
-the full checks anyway.
+only, the format check on those files and golangci-lint on their packages, and, when anything under
+`web/` is staged (deletions too), `biome ci` on the staged files and `tsc --noEmit` on the project
+(it fails if pnpm or `web/node_modules` is missing: run `make web-install`). It checks the files as
+they are in the working tree, so stage what you lint. `git commit --no-verify` skips it; CI runs the
+full checks anyway.
+
+## Web front end
+
+The dashboard is a single-page app in `web/` (Vite, React, TypeScript, Tailwind, shadcn/ui;
+[ADR 0006](adr/0006-dashboard-web-foundation.md)). The image builds it into `/web` in its first
+stage; `go build` and the Go tests never need it. Serving it, the `/api` and `/auth` routes and the
+`DASHBOARD_*` variables below come with the dashboard server (`internal/dashboard`); until that is
+in, the bot ignores `/web`.
+
+- **Dev loop:** `make dev-web` runs Vite on `127.0.0.1:5173` with hot reload and proxies `/api` and
+  `/auth` to the bot on `127.0.0.1:8080`, keeping the `Host` header. Run the bot with
+  `DASHBOARD_BASE_URL=http://localhost:5173`, so the redirect URI, cookies and host check all name the
+  Vite origin, and open `http://localhost:5173`.
+- **The production path:** `make web-build`, then run the bot with `DASHBOARD_WEB_DIR=$PWD/web/dist`
+  and `DASHBOARD_BASE_URL=http://localhost:8080`.
+- **Layout:** `src/app/` the shell, `src/lib/` helpers (`cn`), `src/components/ui/` shadcn components
+  (added with its CLI at a fixed version, `pnpm dlx shadcn@4.24.1 add <name>`, and reviewed like our
+  code; the CLI is not a dependency), `src/sections/<name>/` one folder per section, whose `routes.ts`
+  (or `routes.tsx`) exports `section` with `name` equal to the folder; the shell finds them by glob,
+  and a test checks that every folder yields a section.
+- **Dependencies:** `pnpm-lock.yaml` is committed; versions are exact (`saveExact`). `pnpm-workspace.yaml` holds
+  new releases back 7 days (`minimumReleaseAge`) and lets no dependency run a build script
+  (`allowBuilds` is empty; an entry needs a comment saying why). A new dependency names its reason in
+  the branch description; a runtime one needs the maintainer's yes.
+- **No inline script:** `make web-build` fails if the built `index.html` has a `<script>` without
+  `src` (the server's CSP would refuse it).
+- **Node and pnpm** are pinned in `web/.node-version` (also the Dockerfile's `node:` image; CI fails
+  if they differ) and `packageManager`. Dependabot doesn't move either: bump them by hand.
+
+The rules for web code are in [code-standard.md](code-standard.md#web).
 
 ## Architecture check
 
@@ -410,7 +453,7 @@ no sleeps. See [code-standard.md](code-standard.md#tests).
 - Commit subject: imperative, says what the change is, ≤ 72 characters; at most one short body line.
   No issue numbers or attribution trailers. Commits are signed.
 - The branch description states the architecture check result (above).
-- CI (`.github/workflows/ci.yml`: format and lint, tests with Postgres, Docker build) must be green
+- CI (`.github/workflows/ci.yml`: format and lint, tests with Postgres, web, Docker build) must be green
   before merge.
 
 ## Private docs submodule
