@@ -33,3 +33,4 @@ Not for decisions local to one feature that change no boundary; those go in the 
 | [0004](0004-settings-in-database.md) | Settings in the database | Accepted |
 | [0005](0005-generated-queries-with-sqlc.md) | Generated queries with sqlc | Accepted |
 | [0006](0006-dashboard-web-foundation.md) | Dashboard web foundation: Go JSON API and a React SPA | Accepted |
+| [0007](0007-internationalisation.md) | Internationalisation | Proposed |
