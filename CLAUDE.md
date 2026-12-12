@@ -1,8 +1,9 @@
 # kei-kun
 
-The keiyoushi Discord bot: replaces Carl-bot (slim set), Amari and Honeypot. Go + disgo, Postgres
-(pgx, goose), one binary in Docker. Overview and quick start: `README.md`; everything else is in `docs/`:
-architecture, development, configuration, code standard, one page per feature, ADRs.
+A general-purpose, self-hosted Discord bot (moderation, logging, anti-spam), one server per
+deployment (`GUILD_ID`). Go + disgo, Postgres (pgx, goose), one binary in Docker. Overview and quick
+start: `README.md`; everything else is in `docs/`: architecture, development, configuration, code
+standard, one page per feature, ADRs.
 
 ## Before any feature or fix
 
@@ -18,6 +19,13 @@ architecture, development, configuration, code standard, one page per feature, A
 One narrow slice per branch. Done means: unit tests for the logic, integration tests against Postgres
 for anything touching the DB (`internal/testdb`), `docs/<feature>.md` and `docs/configuration.md` /
 `.env.example` updated, `make fmt lint test-db` clean, CI green.
+
+## Generic by design
+
+The bot is for any server that self-hosts it. No server-specific names, IDs, channel or role
+wording, or assumptions in code, comments, user-facing text, tests or public docs: everything about
+a server is configuration (settings or environment). User-facing text (replies, alerts, audit-log
+reasons, setting labels and help) is neutral and professional.
 
 ## Code standard
 

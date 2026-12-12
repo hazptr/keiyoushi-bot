@@ -1,4 +1,4 @@
-// Command kei-kun runs the keiyoushi Discord bot: it reads the process configuration, loads the
+// Command kei-kun runs the Discord bot for one server (GUILD_ID): it reads the process configuration, loads the
 // settings from the database (ADR 0004), builds the modules and runs them on the host (ADR
 // 0003). `kei-kun healthcheck` probes a running bot instead (the container's healthcheck), and
 // `kei-kun settings` shows and changes the stored settings (settingscli.go).

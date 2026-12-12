@@ -1,6 +1,6 @@
 # Anti-spam
 
-Package `internal/antispam`. Replaces Honeypot. Two independent checks run on every new message in
+Package `internal/antispam`. Two independent checks run on every new message in
 `GUILD_ID`: the **honeypot channel** and the **cross-channel duplicate detector**. Decision logic is in
 `decide.go` (pure, unit-tested); Discord and database side effects are in `antispam.go`.
 

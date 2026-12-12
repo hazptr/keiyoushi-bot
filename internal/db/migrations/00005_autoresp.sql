@@ -2,7 +2,7 @@
 
 -- +goose Up
 
--- Auto responses (Carl trigger parity).
+-- Auto responses.
 CREATE TABLE autoresponses (
     id                 BIGSERIAL PRIMARY KEY,
     guild_id           BIGINT      NOT NULL,

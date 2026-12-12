@@ -1,6 +1,7 @@
 # kei-kun
 
-Discord bot for the keiyoushi server. It replaces Honeypot, Carl-bot (a slim set) and Amari, slice by slice.
+A self-hosted Discord bot for moderation, logging and anti-spam, built feature by feature. Each
+deployment serves one server (`GUILD_ID`); everything about that server is configuration.
 
 This slice has:
 
@@ -12,7 +13,7 @@ This slice has:
   joins and leaves, nickname, role and server avatar changes, and bans, unbans, kicks and timeouts read
   from the audit log, which shows the moderator and reason.
 - **Shadow mode** (anti-spam's `shadow` setting, on by default). Anti-spam posts `[shadow] would ...` alerts and takes
-  no action. Run it this way next to the old bots first.
+  no action. Run it this way first to see what it would do.
 - `/status` shows the uptime, gateway latency and a line per module (anti-spam's mode, the cached
   message count, queued log posts and failed messages, events handled and failed), only to the member who runs
   it. By default only members with Manage Messages can use it; *Server Settings → Integrations* can

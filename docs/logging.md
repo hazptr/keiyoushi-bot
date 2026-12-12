@@ -1,6 +1,6 @@
 # Event logging
 
-Package `internal/modlog`. Replaces Carl-bot's logging. It keeps its own message cache in Postgres and
+Package `internal/modlog`. It keeps its own message cache in Postgres and
 posts embeds to per-category log channels. Embed builders are in `embeds.go` (pure, unit-tested); event
 handling is in `modlog.go`.
 

@@ -6,10 +6,10 @@
 
 ## Context
 
-The keiyoushi Discord server runs three hosted bots: Carl-bot (moderation, logging, tags, auto
-responses, sticky messages), Amari (levels) and Honeypot (anti-spam). The aim is one bot under the
-project's control that replaces the parts actually used, maintained by one person and self-hosted
-on a single machine. It has to be cheap to operate, easy to back up and safe to introduce next to the bots it
+The bot was built to replace three hosted bots on a community server (moderation, logging, tags,
+auto responses and sticky messages; levels; anti-spam). The aim is one bot under the operator's
+control that covers the parts actually used, maintained by one person and self-hosted on a single
+machine. It has to be cheap to operate, easy to back up and safe to introduce next to the bots it
 replaces.
 
 ## Decision
@@ -33,8 +33,8 @@ replaces.
 ## Consequences
 
 - One language and one deployable; no JavaScript build chain, even with the dashboard.
-- The bot owns its data (cases, message cache, tags, XP), so data from Carl and Amari has to be
-  imported once.
+- The bot owns its data (cases, message cache, tags, XP), so data from the bots it replaces has to
+  be imported once.
 - Postgres is a hard dependency at start: the bot waits up to a minute for it, then exits.
 - Every acting feature must implement the shadow branch and document it.
 - Snowflakes cross the `uint64`/`int64` boundary only inside the store, through one pair of conversion
