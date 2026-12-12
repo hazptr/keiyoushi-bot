@@ -159,6 +159,41 @@ func TestBuildHost(t *testing.T) {
 	}
 }
 
+// TestBuildHostDashboard: with DASHBOARD_BASE_URL set, the dashboard is registered after the
+// other modules and its row is never Down (here Degraded: no built SPA in the directory).
+func TestBuildHostDashboard(t *testing.T) {
+	t.Parallel()
+	m := base()
+	m["DASHBOARD_BASE_URL"] = "http://localhost:8080"
+	m["DASHBOARD_LISTEN"] = "127.0.0.1:0"
+	m["DASHBOARD_WEB_DIR"] = t.TempDir()
+	cfg, err := LoadConfig(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
+	h, posts, err := buildHost(cfg, defaultSettings(), testdb.Pool(t), discordtest.Client(&discordtest.Rest{}),
+		readyGateway{}, slog.New(&errorCounter{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows := h.Health(t.Context())
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		names = append(names, row.Module)
+		if row.Module == "dashboard" && row.Health.State == core.StateDown {
+			t.Errorf("dashboard down: %+v", row.Health)
+		}
+	}
+	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "dashboard", "chain", "router"}; !slices.Equal(names, want) {
+		t.Errorf("health rows = %v, want %v", names, want)
+	}
+	stopHost(t, h, posts)
+}
+
 // TestModulesThroughHost drives the real modlog and antispam modules through the host main
 // builds, with settings seeded from the environment and real shards and the logpost job: a
 // honeypot message bans and alerts, and a deleted message is logged with its cached text.

@@ -28,6 +28,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/antispam"
 	"github.com/hazptr/kei-kun/internal/cases"
 	"github.com/hazptr/kei-kun/internal/core"
+	"github.com/hazptr/kei-kun/internal/dashboard"
 	"github.com/hazptr/kei-kun/internal/db"
 	"github.com/hazptr/kei-kun/internal/gwext"
 	"github.com/hazptr/kei-kun/internal/healthcheck"
@@ -36,6 +37,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/modlog"
 	"github.com/hazptr/kei-kun/internal/settings"
 	"github.com/hazptr/kei-kun/internal/status"
+	"github.com/hazptr/kei-kun/internal/webapi"
 )
 
 // Intents: GuildMembers, MessageContent are privileged (portal toggles); GuildModeration
@@ -222,7 +224,18 @@ func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Clie
 	}
 	st := status.New(version, time.Now(), h, gw, staffSrc, client.Caches)
 	hc := healthcheck.New(cfg.HealthFile, h, gw, time.Now, log)
-	if err := h.Register(append(mods, st, hc)...); err != nil {
+	mods = append(mods, st, hc)
+	if cfg.Dashboard.On() {
+		// The dashboard's sections, in navigation order: modules and editors that implement
+		// webapi.Provider (none yet). A module replaced by settings.Unavailable isn't listed.
+		var sections []webapi.Provider
+		d, err := dashboard.New(cfg.Dashboard, dashboard.Deps{Log: log, Now: time.Now}, sections...)
+		if err != nil {
+			return nil, nil, fmt.Errorf("dashboard: %w", err)
+		}
+		mods = append(mods, d)
+	}
+	if err := h.Register(mods...); err != nil {
 		return nil, nil, fmt.Errorf("register modules: %w", err)
 	}
 	if err := h.Chain(chain...); err != nil {

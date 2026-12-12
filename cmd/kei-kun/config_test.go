@@ -42,6 +42,22 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if c.LogLevel != slog.LevelInfo || c.LogFormat != "json" {
 		t.Errorf("logging: %v %q", c.LogLevel, c.LogFormat)
 	}
+	if c.Dashboard.On() {
+		t.Errorf("dashboard on without DASHBOARD_BASE_URL: %+v", c.Dashboard)
+	}
+}
+
+func TestLoadConfigDashboard(t *testing.T) {
+	t.Parallel()
+	m := base()
+	m["DASHBOARD_BASE_URL"] = "https://dash.example/"
+	c, err := LoadConfig(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Dashboard; !d.On() || d.BaseURL != "https://dash.example" || d.Listen != "127.0.0.1:8080" || d.WebDir != "/web" {
+		t.Errorf("dashboard %+v", d)
+	}
 }
 
 // seedAll runs every group's seed on m.
@@ -247,6 +263,9 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"bad entry in exempt roles", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "1, mods"}, "ANTISPAM_EXEMPT_ROLE_IDS"},
 		{"zero exempt role", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "0"}, "ANTISPAM_EXEMPT_ROLE_IDS"},
 		{"repeated exempt role", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "2 2"}, "exempt_roles"},
+		{"dashboard over http elsewhere", map[string]string{"DASHBOARD_BASE_URL": "http://dash.example"}, "DASHBOARD_BASE_URL"},
+		{"dashboard listen", map[string]string{"DASHBOARD_BASE_URL": "https://d.example", "DASHBOARD_LISTEN": "8080"}, "DASHBOARD_LISTEN"},
+		{"dashboard web dir", map[string]string{"DASHBOARD_BASE_URL": "https://d.example", "DASHBOARD_WEB_DIR": "dist"}, "DASHBOARD_WEB_DIR"},
 	}
 	for _, c := range cases {
 		m := base()

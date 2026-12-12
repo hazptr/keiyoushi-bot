@@ -139,6 +139,19 @@ that doesn't decode is shown as its stored JSON (`"kick"`), as is a key no setti
 | `LOG_FORMAT` | bootstrap | `json` | Process log format on stdout: `json` or `text`. |
 | `HEALTH_FILE` | bootstrap | `kei-kun-health.json` in the temporary directory (`/tmp` in the image) | Where the bot writes the report `kei-kun healthcheck` reads ([architecture.md](architecture.md#health-check)). An absolute path; anything else is an error. Both must see the same value; in compose they share the environment. A report that can't be written is logged, never fatal. |
 
+## Dashboard
+
+Process configuration (bootstrap): the staff dashboard ([dashboard.md](dashboard.md)) runs only when
+`DASHBOARD_BASE_URL` is set. A bad value is an error at start, like the other process variables.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DASHBOARD_BASE_URL` | unset: dashboard off | The dashboard's public origin: `https://host[:port]`, or `http://` only for `localhost`, `127.0.0.1` or `[::1]`. No path, query, fragment or user info. It decides cookie security and HSTS, and requests naming any other `Host` are refused (`421`), so a reverse proxy in front must pass the public host through. |
+| `DASHBOARD_LISTEN` | `127.0.0.1:8080` | `host:port` the server listens on. In a container, the address the proxy reaches (`:8080` on the compose network); `compose.yaml` publishes no port. |
+| `DASHBOARD_WEB_DIR` | `/web` | The built single-page app (the image puts it at `/web`). An absolute path. Without an `index.html` there, the API still runs, every page answers `503` and the `dashboard` health row is Degraded. |
+
+The server never reads `X-Forwarded-*` headers: the public side comes from the base URL.
+
 ## Staff
 
 | Variable | Setting | Default | Description |

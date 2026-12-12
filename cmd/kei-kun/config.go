@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/hazptr/kei-kun/internal/dashboard"
 )
 
 // Config is the process configuration, read from the environment at every start (see
@@ -24,6 +26,8 @@ type Config struct {
 	LogFormat   string
 	// HealthFile is where the bot writes the report `kei-kun healthcheck` reads.
 	HealthFile string
+	// Dashboard is off unless DASHBOARD_BASE_URL is set.
+	Dashboard dashboard.Config
 }
 
 type envReader struct {
@@ -143,6 +147,12 @@ func LoadConfig(get func(string) string) (Config, error) {
 	if c.LogFormat != "json" && c.LogFormat != "text" {
 		r.errs = append(r.errs, fmt.Errorf("LOG_FORMAT %q: want json or text", c.LogFormat))
 	}
+	dash, err := dashboard.ParseConfig(r.str("DASHBOARD_BASE_URL", ""), r.str("DASHBOARD_LISTEN", ""),
+		r.str("DASHBOARD_WEB_DIR", ""))
+	if err != nil {
+		r.errs = append(r.errs, err)
+	}
+	c.Dashboard = dash
 	return c, errors.Join(r.errs...)
 }
 

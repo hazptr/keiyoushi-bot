@@ -22,7 +22,7 @@ On start, `cmd/kei-kun/main.go`:
    connect); disgo's message cache is off, `modlog` keeps its own in Postgres; events run synchronously,
    with the `gwext` bulk-delete handler and no listeners yet;
 5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`,
-   `healthcheck`), handing each its live settings and the client's REST API, caches, gateway and
+   `healthcheck`, and `dashboard` when `DASHBOARD_BASE_URL` is set), handing each its live settings and the client's REST API, caches, gateway and
    identity it uses; a module whose settings group (or `shared`) is invalid in the database is
    replaced by `settings.Unavailable` (Down, with the problems) and left out of the chain;
 6. creates the [host](#the-module-host), registers the modules (`logpost` is one too), declares the
@@ -54,7 +54,9 @@ describes the groups and hands them to `settingscli.Run`, the settings CLI
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
 | `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
-| `internal/settingscli` | `kei-kun settings` ([configuration.md](configuration.md#settings-cli)): parses the command line and runs `show`, `set`, `reset`, `history` on the groups `cmd/kei-kun` hands it (an `Editor` interface over `*settings.Group`), printing values as shell words. An editor, like the dashboard's package later: imports shared packages only, imported only by `cmd/kei-kun`. | `settings`, `core`, pgx |
+| `internal/settingscli` | `kei-kun settings` ([configuration.md](configuration.md#settings-cli)): parses the command line and runs `show`, `set`, `reset`, `history` on the groups `cmd/kei-kun` hands it (an `Editor` interface over `*settings.Group`), printing values as shell words. An editor, like `dashboard`: imports shared packages only, imported only by `cmd/kei-kun` (depguard `editors-from-main`). | `settings`, `core`, pgx |
+| `internal/dashboard` | The staff dashboard's server ([dashboard.md](dashboard.md), [ADR 0006](adr/0006-dashboard-web-foundation.md)): its configuration, the `dashboard` module (job `serve`, health: OK or Degraded, never Down), the `http.Server`, the mux of [Dashboard routes](#dashboard), the middleware every response of its handler goes through (recover, security headers and CSP, host check, request log, timeout, body limit), the built SPA from `DASHBOARD_WEB_DIR` with its fallback, and the `/api` dispatcher mounting each `webapi.Provider` behind the access gate. An editor: imported only by `cmd/kei-kun` (depguard `editors-from-main`). | `core`, `webapi` |
+| `internal/webapi` | The contract between the dashboard and the sections that contribute to it: `Provider`, `Router` (`Admin` for routes only the guild owner and Administrators may use), the typed registrations `Get`, `Query`, `Post`, `Patch`, `Delete` and the plain `Raw`, `Collect`, `Error` and `FieldError` (the JSON error envelope), `Viewer` (`ViewerOf`, `WithViewer`), and the JSON rules (`encoding/json/v2`: nil slices and maps as `[]` and `{}`, unknown request members refused). No server, auth or SQL; any feature may implement a `Provider`. | `core`, disgo's snowflake |
 | `internal/db` | The pgx pool (`Open`, which waits for Postgres; `Connect`, one attempt for the CLI), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
 | `internal/testdb` | Test helper: an isolated, migrated schema per test (`Pool`, `URL`). Imported by tests only. | `db` |
@@ -79,8 +81,9 @@ Packages under `internal/` are in one of two layers:
   what more than one feature needs. Each is named for what it
   provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
 
-- **Editors** (`settingscli`; later the dashboard's package) change the settings through `settings`
-  for an administrator. They import shared packages only and are imported only by `cmd/kei-kun`.
+- **Editors** (`settingscli`, `dashboard`; later `settingsapi`) change the settings through `settings`
+  for an administrator. They import shared packages only and are imported only by `cmd/kei-kun`
+  (depguard `editors-from-main`).
 
 A feature may import shared packages, never another feature. A shared package never imports a feature.
 `cmd/kei-kun` sits above both and is the only place that knows every feature. depguard enforces this
@@ -143,14 +146,51 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
 
 Registered today, in this order (the order of `/status`): `logpost` (job `send`, health), `modlog`
 (listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout), `status`
-(`/status`) and `healthcheck` (job `report`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
+(`/status`), `healthcheck` (job `report`) and, when `DASHBOARD_BASE_URL` is set, `dashboard` (job
+`serve`, health). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
 it caches messages anti-spam drops; anti-spam deleting a copy and `modlog` logging that delete are
 ordered only by Discord.
+
+## Dashboard
+
+With `DASHBOARD_BASE_URL` set, the `dashboard` module serves the staff dashboard from the bot's
+process ([dashboard.md](dashboard.md), [ADR 0006](adr/0006-dashboard-web-foundation.md)). Its job
+`serve` listens on `DASHBOARD_LISTEN` from `Start`, independent of the gateway; when the host shuts
+down it gives requests in flight 5 s, then closes. A listen or serve failure is returned, and the
+host restarts the job with its backoff. Its health row is Degraded, never Down, while it isn't
+serving or the web directory has no `index.html`, so the dashboard never takes the bot's health down.
+
+Every response the handler writes goes through, outermost first (`http.Server`'s own answers to
+malformed requests, such as an oversized header, don't): recover (a panic is a logged `500` with a
+request ID, or a dropped connection once part of the response is out), security headers (CSP
+without inline script, `nosniff`, frame and referrer policies, HSTS with an `https` base URL,
+`no-store` on `/api`, `/auth` and every error page), the host check (`421` for a `Host` other than
+the base URL's), a debug log record (method, route pattern, status, duration, request ID), a 15 s
+request timeout and a 64 KB body limit. Under `/api` the last two are per route, defaults unless a
+`Raw` route sets `RawOpts.Timeout` (which also moves the connection's read and write deadlines) or
+`RawOpts.BodyLimit`; a path the mux would redirect is a `404` envelope there instead. The mux holds
+exactly four patterns:
+
+| Pattern | Handler |
+|---|---|
+| `/api/` | The API dispatcher: an inner mux with one method-less pattern per registered path; a path nobody registered is `404` `not_found`, a method it doesn't serve `405` `method_not_allowed` with `Allow`, both in the JSON envelope. `HEAD` is served wherever `GET` is. |
+| `GET /auth/login`, `GET /auth/callback` | Sign-in (not available yet: `503`). |
+| `/` | The built SPA from `DASHBOARD_WEB_DIR` (opened per request through `os.Root`): files as built, `/assets/` cached for a year with `Last-Modified`, everything else `no-cache` with an `ETag` of size and modification time (no `Last-Modified`, so a rolled-back `index.html` is never a `304`); `index.html` for every other GET path that isn't a file, never for `/api`, `/auth` or a missing asset (`404`), judged on the path with empty and `.` segments removed; dotfiles `404`, `..` `400`, other methods `405`. Without `index.html` every path here is `503` "Dashboard not built." (the health row names the directory). |
+
+A section is a `webapi.Provider` that `main` lists, in navigation order: its endpoints mount under
+`/api/m/<name>/`, each behind the access gate, the admin-only check (`403` `admin_only`) and the
+error envelope (`{"error": {"code", "message", "fields": [{"field", "code", "message"}]}}`: a
+stable code and the text rendered by the server, which the app shows as it is; an error that isn't
+a `webapi.Error` is `500` `internal` with the request ID, logged with its cause; a deadline `503`
+`timeout`, logged at warn; a client that went away gets nothing, logged at debug). `dashboard.New` fails, never panics,
+for a bad or repeated section name, a malformed or repeated path, two handlers for one method and
+path, a registration outside `API`, or a pattern the mux refuses or finds in conflict. Until sign-in
+exists the access gate answers `401` `unauthenticated` on every `/api` route.
 
 ## Health check
 
 `kei-kun healthcheck` is the container's probe (compose `healthcheck`; the distroless image has no shell
-or HTTP client, and the bot opens no port). The `healthcheck` module's job writes a small JSON report
+or HTTP client, and the probe must not depend on the dashboard's optional port). The `healthcheck` module's job writes a small JSON report
 every 15 s to `HEALTH_FILE` (written to a temporary file and renamed, so it is never read half-written):
 the time, the gateway's state and the health rows in state Down. The subcommand reads it and exits 0
 (healthy) or 1, printing why:

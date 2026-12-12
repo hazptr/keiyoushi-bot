@@ -754,3 +754,29 @@ the audit wrapper on state-changing routes.
 - **Discord changes PKCE or `prompt=none` behaviour.** Caught by the manual run on upgrades; without
   `prompt=none` users only see the consent screen again.
 - **A restart during sign-in** fails that one sign-in (`signin=expired`); the user clicks again.
+
+## Amendments
+
+- 2026-12-12, `d1a-server` review:
+  - **Error envelope** (§2): `{"error": {"code", "message", "fields": [{"field", "code",
+    "message"}]}}`. `code` is the stable ID the SPA may branch on; `message` is text the server
+    renders for the viewer (English until locale selection, ADR 0007) and the SPA shows as it is,
+    never rendering server messages itself. `FieldError` gains `Code` and its text goes on the
+    wire as `message` (was `msg`); a `core.FieldError` becomes code `invalid_value`. Internal
+    errors add `requestId`. A handler's deadline is `503` `timeout`; a client that went away gets
+    no answer.
+  - **Contract additions** (§2): `webapi` also exports `Collect`, `Section`, `Endpoint` and `Kind`,
+    which the dashboard mounts (they bypass the gate until mounted), and `Decode`, `WriteJSON`,
+    `WriteError` and the codes. A typed endpoint returns its error and the dashboard writes the
+    envelope and logs, so `webapi` has no logger. `RawOpts` gains `Timeout` (request context,
+    plus read and write deadlines through `http.ResponseController`); `Raw` accepts only GET, HEAD,
+    POST, PUT, PATCH and DELETE. `Get` routes answer `HEAD`. A top-level `null` body is `400`.
+  - **Request path** (§11): under `/api` the timeout and body limit are per route (a per-route
+    override can't widen an outer limit); a path the mux would redirect is a `404` envelope; a
+    panic after a partial write drops the connection. Error pages (static 4xx, `421`, `503`) are
+    `no-store`.
+  - **Static files** (§9): routes are judged on the path with empty and `.` segments removed, so
+    escaped forms (`/%2e/api/…`) behave like the clean ones. Files other than `/assets/` carry an
+    `ETag` of size and modification time and no `Last-Modified`, so a rollback never gets a `304`.
+    The not-built page reads "Dashboard not built." without the directory; the health row names
+    it.

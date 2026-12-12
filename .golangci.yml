@@ -188,6 +188,16 @@ linters:
           deny:
             - pkg: github.com/hazptr/kei-kun/internal/host$
               desc: only cmd/kei-kun and tests import the host; modules depend on core
+        # Editors change settings for an administrator; like the host, only cmd/kei-kun wires
+        # them (ADR 0004, ADR 0006 §1). Tests may build one.
+        editors-from-main:
+          list-mode: lax
+          files: ["**/internal/**", "!$test"]
+          deny:
+            - pkg: github.com/hazptr/kei-kun/internal/dashboard$
+              desc: only cmd/kei-kun and tests import the dashboard; sections implement webapi.Provider
+            - pkg: github.com/hazptr/kei-kun/internal/settingscli$
+              desc: only cmd/kei-kun and tests import the settings CLI
         # Test helpers: fakes and throwaway databases never reach the binary.
         test-only:
           list-mode: lax
