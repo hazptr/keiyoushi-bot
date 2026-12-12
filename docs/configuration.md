@@ -23,6 +23,24 @@ logging, health file) are checked there; the rest are settings groups, each chec
 key, not the variable: the *Setting* column below gives each variable's group and key
 ([ADR 0004](adr/0004-settings-in-database.md); the settings move to the database there).
 
+## Settings in the database
+
+[ADR 0004](adr/0004-settings-in-database.md) moves the settings groups (everything below with a
+*Setting* other than `bootstrap`) into Postgres, where the dashboard and the admin CLI edit them. The
+store is in place (`internal/settings`); until `main` is switched over, the bot still reads the
+variables above at every start. Once it is:
+
+- Each group is one JSON document per guild in `guild_settings`, with a version. On the first start
+  a group with no row is seeded from these variables (unset ones take their defaults); from then on
+  the stored value wins and a variable that differs from it is ignored with a warning. A key that
+  isn't stored takes its default.
+- Every version is kept in `guild_settings_audit`: who changed it (a staff member, or none for the
+  seed and the CLI), how (`seed`, `cli`, `dashboard`), when, and the document written.
+- A stored group that doesn't decode or validate stops only its module (shown as down, with the
+  problems); the rest of the bot runs and the group can be fixed in place.
+- Development databases created before the store need recreating (`docker compose down -v`): the
+  migration was edited in place before the first deployment.
+
 ## Required
 
 | Variable | Description |

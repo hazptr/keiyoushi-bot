@@ -22,7 +22,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 	for _, table := range []string{
-		"guild_config", "case_counters", "cases", "scheduled_actions", "tags", "tag_names",
+		"guild_settings", "guild_settings_audit", "case_counters", "cases", "scheduled_actions", "tags", "tag_names",
 		"autoresponses", "stickies", "xp", "level_roles", "message_cache", "honeypot_hits",
 	} {
 		var n int

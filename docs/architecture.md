@@ -42,7 +42,7 @@ runs none of this: it reads the health report and exits ([Health check](#health-
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a `Validate` error by setting key) and the shared settings group `Shared`. No other logic. | disgo |
-| `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` for text input, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically) and the spec of `core.Shared`. The registry and store over `guild_settings` follow (D0). Imports no feature. | `core`, disgo |
+| `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` for text input, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically), the spec of `core.Shared`, and the registry and store: `Register`/`Describe`, `Load`, `Write`, `Set`, `History`, `Unavailable`. Owns `guild_settings` and `guild_settings_audit` (`queries.sql`, wrapped in `queries.go`). Imports no feature. | `core`, `db`, disgo, pgx |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
 | `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
@@ -185,7 +185,7 @@ created up front:
 
 | Migration | Owner | Tables | Purpose |
 |---|---|---|---|
-| `00001_settings.sql` | `settings` (later) | `guild_config` | runtime settings overriding the environment |
+| `00001_settings.sql` | `settings` | `guild_settings`, `guild_settings_audit` | settings groups, one versioned JSON document per guild and group, and every version written |
 | `00002_cases.sql` | `cases` | `cases`, `case_counters` | moderation cases numbered per guild (anti-spam now, mod commands in slice 2) |
 | `00003_scheduler.sql` | `scheduler` (slice 3) | `scheduled_actions` | persistent scheduler (tempban expiry, …) |
 | `00004_tags.sql` | `tags` (slices 5–6) | `tags`, `tag_names` | tags and every name they answer to |
@@ -273,14 +273,36 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   be unset; requiring one is `Validate`'s rule). Keys no
   field knows are reported and kept: writes patch the stored document.
 - **Validation.** `Validate` returns `core.FieldError`s (values) by key, joined; a cross-field rule names the
-  field to change. Any other error is about the group as a whole. Bounds live only in `Validate`.
+  field to change. Any other error is about the group as a whole. Bounds live only in `Validate`. A
+  stored document's problems are reported in one list: the values that don't decode, then
+  `Validate`'s on the rest (fields that didn't decode keep their defaults for it, and its problems
+  about them are dropped), so one edit can repair everything.
+- **Store.** `guild_settings` holds one row per guild and group: the document and a version.
+  `guild_settings_audit` keeps every version written, with who (`actor_id`) and how (`via`: `seed`,
+  `cli`, `dashboard`); a change's old value is the previous version's row (`Group.History` pairs
+  them). A write is one transaction: lock the row, check the base version (`ErrConflict` if it
+  moved), patch, decode and validate the whole document (`ValidationError`), write version + 1 and
+  its audit row. A patch sets keys (`null` clears an ID or list) and resets keys, which removes
+  them so they take their defaults; keys it doesn't touch are kept, unknown ones included. Known
+  keys are stored in canonical form (`"1h0m0s"`), and a patch that changes nothing writes nothing.
+  A migration that reshapes a group's document rewrites its latest audit row the same way.
+- **Registry.** `settings.Register` (the bot) seeds a missing row once, as version 1 from the seed
+  function or the defaults, then loads the row: the database wins, and the result lists the keys
+  where the seed differs from it. An invalid row gives no `Live` and its problems, for that group
+  only; `settings.Unavailable` stands in for the module (Down, with the problems). `Describe` (the
+  CLI) adds a group without touching the database; `Load` and `Write` never seed. `Group.Set` (the
+  dashboard) is `Write` plus the install: the snapshot and, if the module runs, its `Live` take what
+  the locked row holds, the new value or, on a conflict, the current one. A mutex per group around
+  the transaction and the install keeps installs in commit order. One process writes live values;
+  a CLI write applies on the next start.
 - **Live values.** A module takes `core.Source[Settings]` and reads `Current()` once per use, so a
   `settings.Live` (an atomically swapped, immutable snapshot) can replace `core.Fixed` without the
   module changing. Derived state (anti-spam's duplicate `Detector`) is rebuilt by comparing what it
   came from.
 
 Today `cmd/kei-kun/config.go` still reads every group from the environment and passes `core.Fixed`;
-the store, the registry and the switch to live values follow in the next D0 branches.
+wiring the registry into `main` (seeds from the environment, warnings where it differs from the
+database) and the switch to live values follow in the next D0 branches.
 
 ## Shadow mode
 

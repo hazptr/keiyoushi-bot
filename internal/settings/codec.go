@@ -71,13 +71,21 @@ func decode[T core.Settings](s Spec[T], doc map[string]json.RawMessage) (v T, un
 	return v, unknown, problems
 }
 
-// load decodes doc and, when every value decodes, validates the result.
+// load decodes doc and validates the result, so one look shows everything to repair. Fields
+// that don't decode keep their defaults for Validate, and its problems about those keys are
+// dropped: the decode problem stands for them. v is usable only when problems is empty.
 func load[T core.Settings](s Spec[T], doc map[string]json.RawMessage) (v T, unknown []string, problems []core.FieldError) {
 	v, unknown, problems = decode(s, doc)
-	if len(problems) > 0 {
-		return v, unknown, problems
+	failed := make(map[string]bool, len(problems))
+	for _, p := range problems {
+		failed[p.Field] = true
 	}
-	return v, unknown, fieldErrors(s, v.Validate())
+	for _, p := range fieldErrors(s, v.Validate()) {
+		if p.Field == "" || !failed[p.Field] {
+			problems = append(problems, p)
+		}
+	}
+	return v, unknown, problems
 }
 
 // fieldErrors flattens a Validate error into FieldErrors. A FieldError naming a key the spec
@@ -239,8 +247,12 @@ func encodeIDs(ids []snowflake.ID) (json.RawMessage, error) {
 	return encodeJSON(out)
 }
 
-// decodeIDs reads a list; an empty one is nil, so snapshots compare equal to defaults.
+// decodeIDs reads a list; an empty one or null is nil (unset), so snapshots compare equal to
+// defaults and null clears a list as it clears an ID.
 func decodeIDs(_ FieldInfo, raw json.RawMessage) ([]snowflake.ID, error) {
+	if isNull(raw) {
+		return nil, nil
+	}
 	ss, err := unmarshal[[]string](raw, errIDs)
 	if err != nil || len(ss) == 0 {
 		return nil, err

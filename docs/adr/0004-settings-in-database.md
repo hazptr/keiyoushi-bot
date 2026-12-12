@@ -459,3 +459,27 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   (`Value`, `Label`) and `FieldInfo.Choices` replaces `FieldInfo.Enum`, so the form shows labels.
   Strings refuse control characters other than newline and tab (JSONB can't store NUL); IDs are at
   most `math.MaxInt64` (the column type).
+- 2026-12-12, `d0-store`: **Reset is its own patch operation**: `Patch.Reset` lists keys to remove
+  from the document, so they take (and follow) their defaults; `null` in `Patch.Values` keeps
+  meaning "clear" for IDs and lists (a list decodes `null` as empty). A key no field knows may be
+  reset when the document holds it, which removes it for good. **Problems come in one round**: a
+  stored or patched document's decode problems and `Validate`'s on the fields that decoded are
+  reported together (`Validate` sees the defaults for fields that didn't decode, and its problems
+  about those keys are dropped). Caveat: a cross-field rule can still report field B because of
+  A's default while A failed to decode; fixing A may clear it. **Writes store canonical values**:
+  each known key the document holds is stored as its decoded value encoded again (`"60m"` becomes
+  `"1h0m0s"`, text as it decodes), unknown keys as they are; a patch that leaves the document
+  unchanged writes no version and no audit row. **Seeds are checked like writes**: the seed is
+  encoded, decoded and validated, so a value only the decoder refuses (too long, blank, not a
+  choice) fails the start instead of being stored. **Shape migrations rewrite the latest audit
+  row too**: a migration that rewrites `guild_settings.value` also rewrites the `value` of that
+  group's latest `guild_settings_audit` row the same way, so `History` shows the next change's
+  `Before` in the new shape (older audit rows keep the shape they were written in). The update
+  also checks the base version (`AND version = base`) besides the row lock.
+  **`Register` returns a report** instead of bare problems: `(live, Registered, err)`, where
+  `Registered` holds `Problems`, `Seeded`, `Differs` (keys whose seed value differs from the stored
+  one, for `d0-wiring`'s warnings; the caller keeps the keys its environment set) and `SeedErr` (a
+  failing seed when the row exists already, not fatal); a process whose seed lost a race to
+  another's gets `Differs` too. **`Group.History`** reads the audit table,
+  newest first, each version with the document it replaced. A `Set` waiting for the group's mutex
+  gives up when its context ends.

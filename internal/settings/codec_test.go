@@ -33,7 +33,8 @@ type sample struct {
 	Inner  struct{ Limit int }
 }
 
-// Validate: Count 99 is a plain error, 98 a FieldError for a key the spec doesn't have.
+// Validate: Count 99 is a plain error, 98 a FieldError for a key the spec doesn't have; On with
+// the default Name is a cross-field rule naming name.
 func (s sample) Validate() error {
 	var errs []error
 	switch {
@@ -43,6 +44,9 @@ func (s sample) Validate() error {
 		errs = append(errs, errors.New("plain"))
 	case s.Count == 98:
 		errs = append(errs, core.FieldError{Field: "gone", Msg: "old key"})
+	}
+	if s.On && s.Name == "x" {
+		errs = append(errs, core.FieldError{Field: "name", Msg: "must be changed when on"})
 	}
 	if s.Inner.Limit > 10 {
 		errs = append(errs, core.FieldError{Field: "limit", Msg: "at most 10"})
@@ -171,6 +175,7 @@ func TestDecodeOverlaysDefaults(t *testing.T) {
 		{"empty document is the defaults", `{}`, func(*sample) {}},
 		{"absent keys keep defaults", `{"count": 7}`, func(s *sample) { s.Count = 7 }},
 		{"ID null is unset", `{"role": null}`, func(*sample) {}},
+		{"list null is unset", `{"rooms": null}`, func(*sample) {}},
 		{"list empty is nil", `{"rooms": []}`, func(*sample) {}},
 		{"ID set", `{"room": "3"}`, func(s *sample) { s.Room = 3 }},
 		{"optional string empty", `{"note": ""}`, func(*sample) {}},
@@ -232,7 +237,6 @@ func TestDecodeErrors(t *testing.T) {
 		{"ID overflow", "role", `"18446744073709551616"`, `"18446744073709551616" is not an ID`},
 		{"ID above BIGINT", "role", `"9223372036854775808"`, `"9223372036854775808" is not an ID`},
 		{"ID not a number", "role", `"<@&1>"`, `"<@&1>" is not an ID`},
-		{"list null", "rooms", `null`, "want a list of IDs as decimal strings"},
 		{"list of numbers", "rooms", `[1]`, "want a list of IDs as decimal strings"},
 		{"list with zero", "roles", `["1","0"]`, "0 is not an ID"},
 		{"list as string", "roles", `"1,2"`, "want a list of IDs as decimal strings"},
@@ -297,7 +301,13 @@ func TestLoad(t *testing.T) {
 		}},
 		{"plain error is group-level", `{"count": 99}`, []core.FieldError{{Msg: "plain"}}},
 		{"unknown key is group-level", `{"count": 98}`, []core.FieldError{{Msg: "gone: old key"}}},
-		{"decode problems skip Validate", `{"count": -1, "on": 1}`, []core.FieldError{{Field: "on", Msg: "want true or false"}}},
+		{"decode and Validate problems together", `{"count": -1, "on": 1}`, []core.FieldError{
+			{Field: "on", Msg: "want true or false"}, {Field: "count", Msg: "must not be negative"},
+		}},
+		{"cross-field rule", `{"on": true}`, []core.FieldError{{Field: "name", Msg: "must be changed when on"}}},
+		{"Validate on a key that didn't decode is dropped", `{"on": true, "name": 5, "count": -1}`, []core.FieldError{
+			{Field: "name", Msg: "want a string"}, {Field: "count", Msg: "must not be negative"},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

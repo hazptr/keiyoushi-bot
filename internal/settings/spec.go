@@ -1,6 +1,7 @@
 // Package settings describes the guild settings groups (ADR 0004): one spec per group, a field
-// list that drives encoding, decoding, text input and the dashboard form, and Live, the source
-// modules read the current value from.
+// list that drives encoding, decoding, text input and the dashboard form; Live, the source
+// modules read the current value from; and the registry, which stores each group in
+// guild_settings (with every version in guild_settings_audit) and installs what it commits.
 //
 // A group's stored form is a JSON object (the document): keys [a-z0-9_], IDs as decimal
 // strings, durations as Go duration strings ("30s"), enums and strings as strings, lists as

@@ -267,12 +267,12 @@ module:
 6. Rebuild derived state by comparing what it came from, never at construction (anti-spam keeps the
    `DupConfig` its `Detector` was built from).
 7. Tests pass `core.Fixed(...)`.
-8. `main`: `settings.Register(ctx, reg, mod.SettingsSpec(), nil)` (no env seed); a nil live value
-   registers `settings.Unavailable` instead of the module.
+8. `main`: `live, rep, err := settings.Register(ctx, reg, mod.SettingsSpec(), nil)` (no env seed); a nil
+   live value registers `settings.Unavailable(name, rep.Problems)` instead of the module.
 9. Add the spec to `main`'s list (the CLI reuses it); the dashboard page needs no further code.
 10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
 
-Steps 8 and 9 need the registry, which lands with the next D0 branches; until then `main` builds the
+Steps 8 and 9 need the registry in `main`, which lands with the next D0 branch; until then `main` builds the
 module with `core.Fixed(mod.DefaultSettings())`.
 
 ```go
