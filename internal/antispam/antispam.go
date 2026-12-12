@@ -26,50 +26,6 @@ import (
 	"github.com/hazptr/kei-kun/internal/logpost"
 )
 
-// Settings are anti-spam's settings.
-type Settings struct {
-	Shadow bool // log what would happen, act on nothing
-
-	HoneypotChannel    snowflake.ID
-	HoneypotAction     Action
-	HoneypotDeleteSpan time.Duration // message history deleted with the ban
-
-	Dup           DupConfig
-	DupMinTextLen int
-	DupTimeout    time.Duration
-	AlertRoleID   snowflake.ID // pinged on duplicate alerts; optional
-}
-
-// maxTimeout is the longest timeout anti-spam sets: a minute under Discord's 28 days, so a
-// clock running a little ahead of Discord's doesn't get it refused.
-const maxTimeout = 28*24*time.Hour - time.Minute
-
-// Validate reports values Discord or the detector can't work with. Until settings have keys of
-// their own (D0), the messages name the environment variables they come from.
-func (s Settings) Validate() error {
-	var errs []error
-	switch {
-	case s.HoneypotDeleteSpan < 0 || s.HoneypotDeleteSpan > 7*24*time.Hour:
-		errs = append(errs, errors.New("HONEYPOT_DELETE_MESSAGES must be between 0 and 168h"))
-	case s.HoneypotAction == ActionSoftban && s.HoneypotDeleteSpan == 0:
-		errs = append(errs, errors.New("HONEYPOT_DELETE_MESSAGES must be above 0 with HONEYPOT_ACTION=softban "+
-			"(a softban that deletes nothing is a kick)"))
-	}
-	if s.DupTimeout < time.Second || s.DupTimeout > maxTimeout {
-		errs = append(errs, errors.New("DUPLICATE_TIMEOUT must be between 1s and 671h59m (a minute under Discord's 28 days)"))
-	}
-	if s.Dup.Channels < 2 {
-		errs = append(errs, errors.New("DUPLICATE_CHANNELS must be at least 2"))
-	}
-	if s.Dup.Window <= 0 {
-		errs = append(errs, errors.New("DUPLICATE_WINDOW must be above 0"))
-	}
-	if s.DupMinTextLen < 1 {
-		errs = append(errs, errors.New("DUPLICATE_MIN_TEXT_LENGTH must be at least 1"))
-	}
-	return errors.Join(errs...)
-}
-
 // discordREST is what anti-spam does on Discord (the client's REST API).
 type discordREST interface {
 	AddBan(guildID, userID snowflake.ID, deleteSpan time.Duration, opts ...rest.RequestOpt) error

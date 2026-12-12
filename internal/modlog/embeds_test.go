@@ -471,20 +471,3 @@ func TestModActionEmbed(t *testing.T) {
 		t.Errorf("until = %q", u.Value)
 	}
 }
-
-func TestSettingsValidate(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		ttl  time.Duration
-		want bool // valid
-	}{{time.Nanosecond, true}, {7 * 24 * time.Hour, true}, {0, false}, {-time.Hour, false}}
-	for _, tt := range tests {
-		err := Settings{CacheTTL: tt.ttl}.Validate()
-		if (err == nil) != tt.want {
-			t.Errorf("Validate with TTL %v = %v, want valid %v", tt.ttl, err, tt.want)
-		}
-		if err != nil && !strings.Contains(err.Error(), "MESSAGE_CACHE_TTL") {
-			t.Errorf("error %q does not name MESSAGE_CACHE_TTL", err)
-		}
-	}
-}

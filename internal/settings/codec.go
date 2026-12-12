@@ -1,0 +1,268 @@
+package settings
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/hazptr/kei-kun/internal/core"
+)
+
+// Messages of decode errors, shown as the FieldError's Msg.
+var (
+	errUnset    = errors.New("must be set")
+	errBool     = errors.New("want true or false")
+	errInt      = errors.New("want a whole number")
+	errDuration = errors.New(`want a duration such as "30s"`)
+	errString   = errors.New("want a string")
+	errID       = errors.New("want an ID as a decimal string, or null")
+	errBlank    = errors.New("is blank")
+	errControl  = errors.New("contains a control character other than newline or tab")
+	errIDs      = errors.New("want a list of IDs as decimal strings")
+)
+
+// encode writes every field of v into a document.
+func encode[T core.Settings](s Spec[T], v T) (map[string]json.RawMessage, error) {
+	doc := make(map[string]json.RawMessage, len(s.Fields))
+	for _, f := range s.Fields {
+		raw, err := f.encode(&v)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s.%s: %w", s.Name, f.Info().Key, err)
+		}
+		doc[f.Info().Key] = raw
+	}
+	return doc, nil
+}
+
+// decode overlays doc on the defaults: an absent key keeps its default. It returns the keys no
+// field knows (sorted) and a FieldError per value that doesn't decode; those fields keep their
+// defaults.
+func decode[T core.Settings](s Spec[T], doc map[string]json.RawMessage) (v T, unknown []string, problems []core.FieldError) {
+	v = s.Default()
+	known := make(map[string]bool, len(s.Fields))
+	for _, f := range s.Fields {
+		key := f.Info().Key
+		known[key] = true
+		raw, ok := doc[key]
+		if !ok {
+			continue
+		}
+		if err := f.decode(&v, raw); err != nil {
+			problems = append(problems, core.FieldError{Field: key, Msg: err.Error()})
+		}
+	}
+	for key := range doc {
+		if !known[key] {
+			unknown = append(unknown, key)
+		}
+	}
+	slices.Sort(unknown)
+	return v, unknown, problems
+}
+
+// load decodes doc and, when every value decodes, validates the result.
+func load[T core.Settings](s Spec[T], doc map[string]json.RawMessage) (v T, unknown []string, problems []core.FieldError) {
+	v, unknown, problems = decode(s, doc)
+	if len(problems) > 0 {
+		return v, unknown, problems
+	}
+	return v, unknown, fieldErrors(s, v.Validate())
+}
+
+// fieldErrors flattens a Validate error into FieldErrors. A FieldError naming a key the spec
+// doesn't have, and any other error, become group-level errors (Field "").
+func fieldErrors[T core.Settings](s Spec[T], err error) []core.FieldError {
+	known := make(map[string]bool, len(s.Fields))
+	for _, f := range s.Fields {
+		known[f.Info().Key] = true
+	}
+	var out []core.FieldError
+	var walk func(err error)
+	walk = func(err error) {
+		var joined interface{ Unwrap() []error }
+		var fe core.FieldError
+		switch {
+		case err == nil:
+		case errors.As(err, &joined):
+			for _, e := range joined.Unwrap() {
+				walk(e)
+			}
+		case errors.As(err, &fe) && known[fe.Field]:
+			out = append(out, fe)
+		default:
+			out = append(out, core.FieldError{Msg: err.Error()})
+		}
+	}
+	walk(err)
+	return out
+}
+
+// patch returns doc with the keys of values replaced; every other key, unknown ones included,
+// is kept.
+func patch(doc, values map[string]json.RawMessage) map[string]json.RawMessage {
+	out := maps.Clone(doc)
+	if out == nil {
+		out = make(map[string]json.RawMessage, len(values))
+	}
+	maps.Copy(out, values)
+	return out
+}
+
+func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
+
+func encodeJSON[V any](v V) (json.RawMessage, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("encode %T: %w", v, err)
+	}
+	return b, nil
+}
+
+// unmarshal reads raw into a V, refusing null (which json.Unmarshal accepts as "no change").
+func unmarshal[V any](raw json.RawMessage, bad error) (V, error) {
+	var v V
+	if isNull(raw) || json.Unmarshal(raw, &v) != nil {
+		var zero V
+		return zero, bad
+	}
+	return v, nil
+}
+
+func decodeBool(_ FieldInfo, raw json.RawMessage) (bool, error) { return unmarshal[bool](raw, errBool) }
+
+func decodeInt(_ FieldInfo, raw json.RawMessage) (int, error) { return unmarshal[int](raw, errInt) }
+
+func encodeDuration(d time.Duration) (json.RawMessage, error) { return encodeJSON(d.String()) }
+
+func decodeDuration(_ FieldInfo, raw json.RawMessage) (time.Duration, error) {
+	s, err := unmarshal[string](raw, errDuration)
+	if err != nil {
+		return 0, err
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, errDuration
+	}
+	return d, nil
+}
+
+func decodeString(info FieldInfo, raw json.RawMessage) (string, error) {
+	s, err := unmarshal[string](raw, errString)
+	if err != nil {
+		return "", err
+	}
+	if err := checkString(info, s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// checkString applies a string field's Optional and MaxLen, and refuses control characters
+// (JSONB can't store NUL) except newline and tab, which a message text may need.
+func checkString(info FieldInfo, s string) error {
+	switch {
+	case s == "" && info.Optional:
+		return nil
+	case s == "":
+		return errUnset
+	case strings.TrimSpace(s) == "":
+		return errBlank
+	}
+	if info.MaxLen > 0 && utf8.RuneCountInString(s) > info.MaxLen {
+		return fmt.Errorf("longer than %d characters", info.MaxLen)
+	}
+	if strings.ContainsFunc(s, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' }) {
+		return errControl
+	}
+	return nil
+}
+
+func encodeEnum[E ~string](v E) (json.RawMessage, error) { return encodeJSON(string(v)) }
+
+func decodeEnum[E ~string](info FieldInfo, raw json.RawMessage) (E, error) {
+	s, err := unmarshal[string](raw, errString)
+	if err != nil {
+		return "", err
+	}
+	if err := checkEnum(info, s); err != nil {
+		return "", err
+	}
+	return E(s), nil
+}
+
+// checkEnum accepts one of the field's choices.
+func checkEnum(info FieldInfo, s string) error {
+	values := make([]string, len(info.Choices))
+	for i, c := range info.Choices {
+		values[i] = c.Value
+	}
+	if slices.Contains(values, s) {
+		return nil
+	}
+	return fmt.Errorf("want one of %s", strings.Join(values, ", "))
+}
+
+func encodeID(id snowflake.ID) (json.RawMessage, error) {
+	if id == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return encodeJSON(id.String())
+}
+
+func decodeID(_ FieldInfo, raw json.RawMessage) (snowflake.ID, error) {
+	if isNull(raw) {
+		return 0, nil
+	}
+	s, err := unmarshal[string](raw, errID)
+	if err != nil {
+		return 0, err
+	}
+	return parseID(s)
+}
+
+func encodeIDs(ids []snowflake.ID) (json.RawMessage, error) {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return encodeJSON(out)
+}
+
+// decodeIDs reads a list; an empty one is nil, so snapshots compare equal to defaults.
+func decodeIDs(_ FieldInfo, raw json.RawMessage) ([]snowflake.ID, error) {
+	ss, err := unmarshal[[]string](raw, errIDs)
+	if err != nil || len(ss) == 0 {
+		return nil, err
+	}
+	ids := make([]snowflake.ID, len(ss))
+	for i, s := range ss {
+		if ids[i], err = parseID(s); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// parseID reads a decimal ID. 0 isn't one (unset is null, or a shorter list), nor is anything
+// above math.MaxInt64, which the database's BIGINT can't hold.
+func parseID(s string) (snowflake.ID, error) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n > math.MaxInt64 {
+		return 0, fmt.Errorf("%q is not an ID", s)
+	}
+	if n == 0 {
+		return 0, errors.New("0 is not an ID")
+	}
+	return snowflake.ID(n), nil
+}

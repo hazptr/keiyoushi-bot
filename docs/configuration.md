@@ -19,7 +19,9 @@ Every invalid value is reported at once and the bot exits with status 1 before c
 `cmd/kei-kun/config.go` reads the variables. The bootstrap values (token, guild, database, process
 logging, health file) are checked there; the rest are settings groups, each checked by its owner: the shared group
 (staff roles and log channels, `core.Shared`), anti-spam's (`antispam.Settings`) and logging's
-(`modlog.Settings`). Their messages still name the variables below.
+(`modlog.Settings`). A value that parses but breaks a group's rule is reported by the setting's
+key, not the variable: the *Setting* column below gives each variable's group and key
+([ADR 0004](adr/0004-settings-in-database.md); the settings move to the database there).
 
 ## Required
 
@@ -32,51 +34,51 @@ logging, health file) are checked there; the rest are settings groups, each chec
 
 ## Mode and process
 
-| Variable | Default | Description |
-|---|---|---|
-| `SHADOW_MODE` | `true` | Anti-spam reports what it would do and does nothing. Unset means on, so a fresh deployment never starts banning by accident. Event logging is unaffected. See [antispam.md](antispam.md#shadow-mode). |
-| `LOG_LEVEL` | `info` | Process log level: `debug`, `info`, `warn`, `error` (case-insensitive; slog offsets such as `info+2` also work). |
-| `LOG_FORMAT` | `json` | Process log format on stdout: `json` or `text`. |
-| `HEALTH_FILE` | `kei-kun-health.json` in the temporary directory (`/tmp` in the image) | Where the bot writes the report `kei-kun healthcheck` reads ([architecture.md](architecture.md#health-check)). An absolute path; anything else is an error. Both must see the same value; in compose they share the environment. A report that can't be written is logged, never fatal. |
+| Variable | Setting | Default | Description |
+|---|---|---|---|
+| `SHADOW_MODE` | `antispam` `shadow` | `true` | Anti-spam reports what it would do and does nothing. Unset means on, so a fresh deployment never starts banning by accident. Event logging is unaffected. See [antispam.md](antispam.md#shadow-mode). |
+| `LOG_LEVEL` | bootstrap | `info` | Process log level: `debug`, `info`, `warn`, `error` (case-insensitive; slog offsets such as `info+2` also work). |
+| `LOG_FORMAT` | bootstrap | `json` | Process log format on stdout: `json` or `text`. |
+| `HEALTH_FILE` | bootstrap | `kei-kun-health.json` in the temporary directory (`/tmp` in the image) | Where the bot writes the report `kei-kun healthcheck` reads ([architecture.md](architecture.md#health-check)). An absolute path; anything else is an error. Both must see the same value; in compose they share the environment. A report that can't be written is logged, never fatal. |
 
 ## Staff
 
-| Variable | Default | Description |
-|---|---|---|
-| `STAFF_ROLE_IDS` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages server-wide count as staff without one; those permissions granted only in some channels (overwrites) don't, so list such helper roles here. Anti-spam never acts on staff. A zero or repeated ID is an error. |
+| Variable | Setting | Default | Description |
+|---|---|---|---|
+| `STAFF_ROLE_IDS` | `shared` `staff_roles` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages server-wide count as staff without one; those permissions granted only in some channels (overwrites) don't, so list such helper roles here. Anti-spam never acts on staff. A zero or repeated ID is an error. |
 
 ## Log channels
 
 Each category posts to its own variable, or to `LOG_CHANNEL_ID` when that is empty. A category with
 neither is not logged. See [logging.md](logging.md).
 
-| Variable | Default | Description |
-|---|---|---|
-| `LOG_CHANNEL_ID` | none | Fallback for every category below. |
-| `LOG_CHANNEL_MESSAGES` | `LOG_CHANNEL_ID` | Message edits, deletes and bulk deletes. |
-| `LOG_CHANNEL_MEMBERS` | `LOG_CHANNEL_ID` | Joins and leaves. |
-| `LOG_CHANNEL_MEMBER_UPDATES` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |
-| `LOG_CHANNEL_MOD` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
-| `LOG_IGNORED_CHANNEL_IDS` | none | Channels whose message edits and deletes are not logged, and whose messages aren't cached. The log channels themselves are always ignored. |
-| `MESSAGE_CACHE_TTL` | `168h` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
+| Variable | Setting | Default | Description |
+|---|---|---|---|
+| `LOG_CHANNEL_ID` | seeds the four below | none | Fallback for every category below. |
+| `LOG_CHANNEL_MESSAGES` | `shared` `log_messages` | `LOG_CHANNEL_ID` | Message edits, deletes and bulk deletes. |
+| `LOG_CHANNEL_MEMBERS` | `shared` `log_members` | `LOG_CHANNEL_ID` | Joins and leaves. |
+| `LOG_CHANNEL_MEMBER_UPDATES` | `shared` `log_member_updates` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |
+| `LOG_CHANNEL_MOD` | `shared` `log_mod` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
+| `LOG_IGNORED_CHANNEL_IDS` | `modlog` `ignored_channels` | none | Channels whose message edits and deletes are not logged, and whose messages aren't cached. The log channels themselves are always ignored. |
+| `MESSAGE_CACHE_TTL` | `modlog` `message_cache_ttl` | `168h` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
 
 ## Anti-spam: honeypot
 
-| Variable | Default | Valid | Description |
-|---|---|---|---|
-| `HONEYPOT_CHANNEL_ID` | none (off) | ID | The channel nobody should post in; threads and forum posts under it count too. |
-| `HONEYPOT_ACTION` | `ban` | `ban`, `softban` (any case) | `softban` bans and immediately unbans, which only deletes the author's recent messages. |
-| `HONEYPOT_DELETE_MESSAGES` | `1h` | `0` to `168h`; above `0` with `softban` | Message history Discord deletes with the ban. `0` with `softban` is an error: that softban would delete nothing and amount to a kick. |
+| Variable | Setting | Default | Valid | Description |
+|---|---|---|---|---|
+| `HONEYPOT_CHANNEL_ID` | `antispam` `honeypot_channel` | none (off) | ID | The channel nobody should post in; threads and forum posts under it count too. |
+| `HONEYPOT_ACTION` | `antispam` `honeypot_action` | `ban` | `ban`, `softban` (any case) | `softban` bans and immediately unbans, which only deletes the author's recent messages. |
+| `HONEYPOT_DELETE_MESSAGES` | `antispam` `honeypot_delete_messages` | `1h` | `0` to `168h`; above `0` with `softban` | Message history Discord deletes with the ban. `0` with `softban` is an error: that softban would delete nothing and amount to a kick. |
 
 ## Anti-spam: cross-channel duplicates
 
-| Variable | Default | Valid | Description |
-|---|---|---|---|
-| `DUPLICATE_CHANNELS` | `3` | ≥ 2 | Distinct channels the same content must reach to trigger. |
-| `DUPLICATE_WINDOW` | `30s` | above `0` | How far back copies count. |
-| `DUPLICATE_MIN_TEXT_LENGTH` | `10` | ≥ 1 | Normalised texts shorter than this many characters are ignored. Attachments always count. |
-| `DUPLICATE_TIMEOUT` | `1h` | `1s` to `671h59m` | Length of the timeout: up to a minute under Discord's 28-day maximum, so a clock slightly ahead of Discord's isn't refused. |
-| `ANTISPAM_ALERT_ROLE_ID` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. The ping notifies only if the role is mentionable or the bot has Mention Everyone. |
+| Variable | Setting | Default | Valid | Description |
+|---|---|---|---|---|
+| `DUPLICATE_CHANNELS` | `antispam` `duplicate_channels` | `3` | ≥ 2 | Distinct channels the same content must reach to trigger. |
+| `DUPLICATE_WINDOW` | `antispam` `duplicate_window` | `30s` | above `0` | How far back copies count. |
+| `DUPLICATE_MIN_TEXT_LENGTH` | `antispam` `duplicate_min_text_length` | `10` | ≥ 1 | Normalised texts shorter than this many characters are ignored. Attachments always count. |
+| `DUPLICATE_TIMEOUT` | `antispam` `duplicate_timeout` | `1h` | `1s` to `671h59m` | Length of the timeout: up to a minute under Discord's 28-day maximum, so a clock slightly ahead of Discord's isn't refused. |
+| `ANTISPAM_ALERT_ROLE_ID` | `antispam` `alert_role` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. The ping notifies only if the role is mentionable or the bot has Mention Everyone. |
 
 ## Tests only
 

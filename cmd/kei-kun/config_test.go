@@ -5,11 +5,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hazptr/kei-kun/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/settings"
 )
 
 func env(m map[string]string) func(string) string {
@@ -44,6 +47,25 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 }
 
+// TestLoadConfigDefaultsMatchSpecs: with no settings variables set, each group is its spec's
+// default, so seeding an empty environment changes nothing.
+func TestLoadConfigDefaultsMatchSpecs(t *testing.T) {
+	t.Parallel()
+	c, err := LoadConfig(env(base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := settings.SharedSpec().Default(); !reflect.DeepEqual(c.Shared, want) {
+		t.Errorf("shared = %+v, want %+v", c.Shared, want)
+	}
+	if want := antispam.DefaultSettings(); !reflect.DeepEqual(c.Antispam, want) {
+		t.Errorf("antispam = %+v, want %+v", c.Antispam, want)
+	}
+	if want := modlog.DefaultSettings(); !reflect.DeepEqual(c.Modlog, want) {
+		t.Errorf("modlog = %+v, want %+v", c.Modlog, want)
+	}
+}
+
 func TestLoadConfigLogChannelFallback(t *testing.T) {
 	t.Parallel()
 	m := base()
@@ -64,7 +86,7 @@ func TestLoadConfigLogChannelFallback(t *testing.T) {
 }
 
 // TestLoadConfigErrors covers every validation path: each row breaks one variable and
-// expects exactly one error naming it.
+// expects exactly one error naming it, or its setting key when the group's Validate rejects it.
 func TestLoadConfigErrors(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -90,22 +112,22 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"integer, not whole", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "1.5"}, "DUPLICATE_MIN_TEXT_LENGTH"},
 		{"duration", map[string]string{"MESSAGE_CACHE_TTL": "7d"}, "MESSAGE_CACHE_TTL"},
 		{"duration, window", map[string]string{"DUPLICATE_WINDOW": "30"}, "DUPLICATE_WINDOW"},
-		{"cache TTL zero", map[string]string{"MESSAGE_CACHE_TTL": "0s"}, "MESSAGE_CACHE_TTL"},
-		{"cache TTL negative", map[string]string{"MESSAGE_CACHE_TTL": "-1h"}, "MESSAGE_CACHE_TTL"},
+		{"cache TTL zero", map[string]string{"MESSAGE_CACHE_TTL": "0s"}, "message_cache_ttl"},
+		{"cache TTL negative", map[string]string{"MESSAGE_CACHE_TTL": "-1h"}, "message_cache_ttl"},
 		{"honeypot action", map[string]string{"HONEYPOT_ACTION": "kick"}, "HONEYPOT_ACTION"},
 		{"log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
 		{"log format", map[string]string{"LOG_FORMAT": "xml"}, "LOG_FORMAT"},
-		{"honeypot delete span negative", map[string]string{"HONEYPOT_DELETE_MESSAGES": "-1s"}, "HONEYPOT_DELETE_MESSAGES"},
-		{"honeypot delete span over 7 days", map[string]string{"HONEYPOT_DELETE_MESSAGES": "168h1s"}, "HONEYPOT_DELETE_MESSAGES"},
-		{"duplicate channels below 2", map[string]string{"DUPLICATE_CHANNELS": "1"}, "DUPLICATE_CHANNELS"},
-		{"duplicate timeout zero", map[string]string{"DUPLICATE_TIMEOUT": "0s"}, "DUPLICATE_TIMEOUT"},
-		{"duplicate timeout under 1s", map[string]string{"DUPLICATE_TIMEOUT": "999ms"}, "DUPLICATE_TIMEOUT"},
-		{"duplicate timeout of 28 days", map[string]string{"DUPLICATE_TIMEOUT": "672h"}, "DUPLICATE_TIMEOUT"},
-		{"duplicate window zero", map[string]string{"DUPLICATE_WINDOW": "0s"}, "DUPLICATE_WINDOW"},
-		{"duplicate text length zero", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "0"}, "DUPLICATE_MIN_TEXT_LENGTH"},
-		{"softban without history", map[string]string{"HONEYPOT_ACTION": "softban", "HONEYPOT_DELETE_MESSAGES": "0"}, "HONEYPOT_DELETE_MESSAGES"},
-		{"zero staff role", map[string]string{"STAFF_ROLE_IDS": "1, 0"}, "STAFF_ROLE_IDS"},
-		{"repeated staff role", map[string]string{"STAFF_ROLE_IDS": "1, 1"}, "STAFF_ROLE_IDS"},
+		{"honeypot delete span negative", map[string]string{"HONEYPOT_DELETE_MESSAGES": "-1s"}, "honeypot_delete_messages"},
+		{"honeypot delete span over 7 days", map[string]string{"HONEYPOT_DELETE_MESSAGES": "168h1s"}, "honeypot_delete_messages"},
+		{"duplicate channels below 2", map[string]string{"DUPLICATE_CHANNELS": "1"}, "duplicate_channels"},
+		{"duplicate timeout zero", map[string]string{"DUPLICATE_TIMEOUT": "0s"}, "duplicate_timeout"},
+		{"duplicate timeout under 1s", map[string]string{"DUPLICATE_TIMEOUT": "999ms"}, "duplicate_timeout"},
+		{"duplicate timeout of 28 days", map[string]string{"DUPLICATE_TIMEOUT": "672h"}, "duplicate_timeout"},
+		{"duplicate window zero", map[string]string{"DUPLICATE_WINDOW": "0s"}, "duplicate_window"},
+		{"duplicate text length zero", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "0"}, "duplicate_min_text_length"},
+		{"softban without history", map[string]string{"HONEYPOT_ACTION": "softban", "HONEYPOT_DELETE_MESSAGES": "0"}, "honeypot_delete_messages"},
+		{"zero staff role", map[string]string{"STAFF_ROLE_IDS": "1, 0"}, "staff_roles"},
+		{"repeated staff role", map[string]string{"STAFF_ROLE_IDS": "1, 1"}, "staff_roles"},
 	}
 	for _, c := range cases {
 		m := base()
@@ -142,7 +164,7 @@ func TestLoadConfigAllErrorsAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("want errors")
 	}
-	for _, want := range []string{"DISCORD_TOKEN", "GUILD_ID", "HONEYPOT_ACTION", "DUPLICATE_TIMEOUT"} {
+	for _, want := range []string{"DISCORD_TOKEN", "GUILD_ID", "HONEYPOT_ACTION", "duplicate_timeout"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s: %v", want, err)
 		}

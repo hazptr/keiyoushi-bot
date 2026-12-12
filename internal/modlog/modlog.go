@@ -32,21 +32,6 @@ const fetchTimeout = 5 * time.Second
 // to count as an edit: Discord resends the old edit time with pins and link unfurls.
 const freshEdit = time.Minute
 
-// Settings are modlog's settings. The log channels are shared (core.Shared.Logs).
-type Settings struct {
-	IgnoredChannels []snowflake.ID // no message logging (log channels are always ignored)
-	CacheTTL        time.Duration
-}
-
-// Validate implements core.Settings.
-func (s Settings) Validate() error {
-	if s.CacheTTL <= 0 {
-		// A purge with a TTL of 0 or less empties the cache on every run.
-		return errors.New("MESSAGE_CACHE_TTL must be above 0")
-	}
-	return nil
-}
-
 // poster posts to log channels (logpost.Poster).
 type poster interface {
 	Enqueue(ctx context.Context, channelID snowflake.ID, p logpost.Post)

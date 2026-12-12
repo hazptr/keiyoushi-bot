@@ -449,3 +449,13 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
    (`kei-kun settings show|set`), changes applying on restart.
 4. Conflicts are per group.
 5. One `shared` group (staff roles, log channels), with sections.
+
+## Amendments
+
+- 2026-12-12, `d0-settings` review: **ID and list kinds are always nullable** (an unset ID is
+  `null`, an unset list empty); a module that needs one set says so in `Validate`. `Opts.Optional`
+  applies to `String` only (`""` allowed; otherwise a blank string is a decode error) and is refused
+  on bool, int, duration and enum. **Enum choices carry labels**: `Enum` takes `[]settings.Choice`
+  (`Value`, `Label`) and `FieldInfo.Choices` replaces `FieldInfo.Enum`, so the form shows labels.
+  Strings refuse control characters other than newline and tab (JSONB can't store NUL); IDs are at
+  most `math.MaxInt64` (the column type).

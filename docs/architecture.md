@@ -37,11 +37,12 @@ runs none of this: it reads the health report and exits ([Health check](#health-
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/kei-kun` | Config from the environment, building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
-| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
-| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
+| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `settings`, `db`, `cases`, `logpost`, `discordfmt` |
+| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `settings`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
-| `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
+| `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a `Validate` error by setting key) and the shared settings group `Shared`. No other logic. | disgo |
+| `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` for text input, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically) and the spec of `core.Shared`. The registry and store over `guild_settings` follow (D0). Imports no feature. | `core`, disgo |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
 | `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
@@ -66,7 +67,7 @@ Packages under `internal/` are in one of two layers:
 
 - **Feature packages** (`antispam`, `modlog`, `status`, `healthcheck`; later `mod`, `tags`, …) each own one feature: its
   listeners, commands, jobs and decision logic.
-- **Shared packages** (`core`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
+- **Shared packages** (`core`, `settings`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
   provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
 
@@ -252,10 +253,40 @@ that keeps one case per action:
 - The mod log skips the bot's own entries as well, since the acting module posts its own alert or case
   ([logging.md](logging.md#mod-actions)).
 
+## Settings
+
+A setting is one fixed-shape value per guild (a channel, a role list, a toggle, a limit); records staff
+add and remove are feature data with their own tables. Settings come in groups: `shared`
+(`core.Shared`: staff roles and log channels, spec in `settings`), and one per module that has
+settings (`antispam`, `modlog`), each declared next to its `Settings` struct
+([ADR 0004](adr/0004-settings-in-database.md)).
+
+- **Spec.** A group's `settings.Spec` lists one field per leaf of its struct, built with the
+  constructors `Bool`, `Int`, `Duration`, `String`, `Enum`, `Channel`, `Channels`, `Role`, `Roles` and
+  `Shadow`, each with a key (`[a-z0-9_]`), an accessor (`func(*T) *V`) and form options (label, help,
+  section, optional, maximum length, channel types). One list drives encoding, decoding, text input
+  and, later, the dashboard form. `settings.CheckSpec` checks a spec; each group's tests call it.
+- **Document.** A group is stored as a JSON object: IDs as decimal strings, durations as Go strings
+  (`"30s"`), enums and strings as strings, lists as arrays, an unset ID as `null`. Decoding starts from
+  the defaults, so an absent key takes its default; a value that doesn't decode is a
+  `core.FieldError` for its key, as is a blank string that isn't optional (IDs and lists may always
+  be unset; requiring one is `Validate`'s rule). Keys no
+  field knows are reported and kept: writes patch the stored document.
+- **Validation.** `Validate` returns `core.FieldError`s (values) by key, joined; a cross-field rule names the
+  field to change. Any other error is about the group as a whole. Bounds live only in `Validate`.
+- **Live values.** A module takes `core.Source[Settings]` and reads `Current()` once per use, so a
+  `settings.Live` (an atomically swapped, immutable snapshot) can replace `core.Fixed` without the
+  module changing. Derived state (anti-spam's duplicate `Detector`) is rebuilt by comparing what it
+  came from.
+
+Today `cmd/kei-kun/config.go` still reads every group from the environment and passes `core.Fixed`;
+the store, the registry and the switch to live values follow in the next D0 branches.
+
 ## Shadow mode
 
-`SHADOW_MODE` (default on) is read at start into each acting module's settings (today only
-`antispam.Settings.Shadow`; per module once settings are in the database). A feature that acts on members or
+Each acting module has its own shadow-mode setting, the `settings.Shadow` field of its spec (key
+`shadow`, default on; today only anti-spam's). Until the settings are loaded from the database,
+`SHADOW_MODE` (default on) sets `antispam.Settings.Shadow` at start. A feature that acts on members or
 messages (bans, timeouts, deletes, role changes) must check it and, in shadow mode, do everything except
 the Discord write and the case: detect, record, log and post a grey `[shadow] would …` alert. Features
 that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam.md#shadow-mode).
@@ -272,8 +303,8 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
    and the Discord calls it makes behind interfaces it declares
    ([development.md](development.md#writing-a-query)).
 3. Schema changes: a new migration file starting with `-- owner: <package>`.
-4. Configuration: a `Settings` struct in the feature with its own `Validate`, read from the environment
-   in `cmd/kei-kun/config.go`; document it in `.env.example` and [configuration.md](configuration.md).
+4. Settings: a `Settings` struct with its own `Validate`, its defaults and its spec
+   ([development.md](development.md#writing-settings)).
 5. Wire it in `cmd/kei-kun/main.go`: build it with its dependencies (`core.Fixed(settings)`, the clock)
    and register it with the host (a chain step also goes into `h.Chain`).
 6. Respect shadow mode if it acts on members or messages.

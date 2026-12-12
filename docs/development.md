@@ -110,7 +110,8 @@ Rules the host relies on:
   would reach a shorter path's handler.
 - **Settings per use.** Read `settings.Current()` once per handler call (one snapshot), or rebuild what
   depends on it when it changes; never copy settings into a field in `New`. Each module's `Settings`
-  validates itself; shared settings come as `core.Source[core.Shared]`.
+  validates itself ([Writing settings](#writing-settings)); shared settings come as
+  `core.Source[core.Shared]`.
 - **Time from a clock.** Take `now func() time.Time` in `New` (`main` passes `time.Now`) and never call
   `time.Now()` in a handler or job, so tests pin every timestamp.
 - **Log posts are queued.** Post to log channels through `logpost` (`Enqueue` returns at once; the post
@@ -130,12 +131,8 @@ type Settings struct {
 	Reply  string
 }
 
-func (s Settings) Validate() error {
-	if s.Reply == "" {
-		return errors.New("reply is empty")
-	}
-	return nil
-}
+// Validate adds no rule: the spec's String field already refuses a blank reply.
+func (s Settings) Validate() error { return nil }
 
 type sender interface {
 	CreateMessage(channelID snowflake.ID, mc discord.MessageCreate,
@@ -250,6 +247,56 @@ earlier mount already matches, a command route that would take a module's compon
 negative limits, and repeated job names; `Chain` fails for a `Trigger` left out of it, and `Start` for
 a `Trigger` registered without a chain. A new kind of capability is a new optional interface with its
 own ADR.
+
+## Writing settings
+
+A module's settings are one group: a struct, its defaults and a spec listing its fields
+([ADR 0004](adr/0004-settings-in-database.md), [architecture.md](architecture.md#settings)). For a new
+module:
+
+1. A `Settings` struct in the package, with `Validate` returning `core.FieldError`s by key, by value
+   (not pointer), joined with `errors.Join`; a cross-field rule names the field to change. An ID or
+   list that must be set is a `Validate` rule: the kinds themselves allow unset.
+2. `DefaultSettings()`: safe values, shadow on. Empty lists are `nil`; each call returns fresh
+   slices, since the value becomes a read-only snapshot.
+3. `SettingsSpec()`: one field per leaf of the struct, keyed `[a-z0-9_]`; `settings.Shadow` if the
+   module acts on members or messages. Bounds stay in `Validate`, not in the field's help.
+4. A test: `settings.CheckSpec(SettingsSpec())`, plus `Validate` cases checking the `FieldError` key
+   of each rule.
+5. `New` takes `core.Source[Settings]`; read `Current()` once per use.
+6. Rebuild derived state by comparing what it came from, never at construction (anti-spam keeps the
+   `DupConfig` its `Detector` was built from).
+7. Tests pass `core.Fixed(...)`.
+8. `main`: `settings.Register(ctx, reg, mod.SettingsSpec(), nil)` (no env seed); a nil live value
+   registers `settings.Unavailable` instead of the module.
+9. Add the spec to `main`'s list (the CLI reuses it); the dashboard page needs no further code.
+10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
+
+Steps 8 and 9 need the registry, which lands with the next D0 branches; until then `main` builds the
+module with `core.Fixed(mod.DefaultSettings())`.
+
+```go
+func DefaultSettings() Settings { return Settings{Shadow: true, Reply: "pong"} }
+
+func SettingsSpec() settings.Spec[Settings] {
+	return settings.Spec[Settings]{
+		Name: "ping", Module: "ping", Title: "Ping",
+		Default: DefaultSettings,
+		Fields: []settings.Field[Settings]{
+			settings.Shadow(func(s *Settings) *bool { return &s.Shadow }),
+			settings.String("reply", func(s *Settings) *string { return &s.Reply },
+				settings.Opts{Label: "Reply", MaxLen: 2000}),
+		},
+	}
+}
+```
+
+Kinds: `Bool`, `Int`, `Duration`, `String` (`MaxLen` in runes; no control characters but newline
+and tab), `Enum` (a `~string` type and its `settings.Choice` values with labels),
+`Channel`/`Channels` (`ChannelTypes` filters the picker), `Role`/`Roles` (IDs up to 2⁶³−1). IDs and
+lists may always be unset (`null`, empty), meaning off. `Optional` lets a string be `""`; any other
+string must not be blank, checked before `Validate` runs. `settings.ParseText` turns trimmed text (a
+CLI argument, a form field) into a value of the field's kind; `""` unsets.
 
 ## Writing a query
 

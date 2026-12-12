@@ -121,21 +121,44 @@ func TestSharedValidate(t *testing.T) {
 	tests := []struct {
 		name string
 		s    core.Shared
-		want string
+		want string // the FieldError's text; "" means valid
 	}{
 		{name: "empty", s: core.Shared{}},
 		{name: "roles", s: core.Shared{StaffRoles: []snowflake.ID{1, 2}}},
-		{name: "zero role", s: core.Shared{StaffRoles: []snowflake.ID{0}}, want: "zero role ID"},
-		{name: "repeated role", s: core.Shared{StaffRoles: []snowflake.ID{1, 1}}, want: "listed twice"},
+		{name: "zero role", s: core.Shared{StaffRoles: []snowflake.ID{0}}, want: "staff_roles: zero role ID"},
+		{name: "repeated role", s: core.Shared{StaffRoles: []snowflake.ID{1, 1}}, want: "staff_roles: 1 listed twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			err := tt.s.Validate()
-			if (tt.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+			var fe core.FieldError
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("Validate = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.As(err, &fe) || fe.Field != "staff_roles" || err.Error() != tt.want {
 				t.Errorf("Validate = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestFieldError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		err  core.FieldError
+		want string
+	}{
+		{core.FieldError{Field: "dup_window", Msg: "must be above 0"}, "dup_window: must be above 0"},
+		{core.FieldError{Msg: "group-level"}, "group-level"},
+	}
+	for _, tt := range tests {
+		if got := tt.err.Error(); got != tt.want {
+			t.Errorf("Error() = %q, want %q", got, tt.want)
+		}
 	}
 }
 
