@@ -21,7 +21,12 @@ With compose, the variables come from `.env` (copy `.env.example`).
   error.
 - **ID lists** are separated by commas, spaces or both: `1, 2 3`.
 - **Booleans** accept what Go's `strconv.ParseBool` accepts: `1 t T TRUE true True` and `0 f F FALSE false False`.
-- **Durations** use Go's syntax: `30s`, `90m`, `1h30m`, `168h`. There is no `d` unit; a week is `168h`.
+- **Durations** are numbers with units, combined largest first or in any order: `30s`, `90m`,
+  `1h30m`, `1d` (24h), `1w` (7d), `1w2d`, `1d12h`. Go's syntax (`ms`, `us`, `ns`, fractions such as
+  `1.5h`) is accepted too. Stored and printed values use the shortest exact form, largest unit
+  first, each part below the next unit: `24h` is `1d`, `90m` is `1h30m`, `7d` is `1w`; days become
+  weeks only when they are whole weeks (`9d`, not `1w2d`). Values stored in Go's form (`1h0m0s`)
+  read as before and are rewritten in the short form by the group's next write.
 
 Invalid process values are reported all at once, and the bot exits with status 1 before connecting
 to anything. Settings variables are read once the database is reached, and each group
@@ -78,7 +83,7 @@ come before the group. The CLI makes one attempt to reach the database (5 s at m
 that is down or refuses the login is an error at once, with the reason.
 
 **Values are printed as shell words**, so a value `show` prints can be pasted back into `set`
-as it is: bare when it holds only letters, digits and `_-.,:/@%+=` (`1h0m0s`, `1,2`, `ban`), in
+as it is: bare when it holds only letters, digits and `_-.,:/@%+=` (`1h30m`, `1,2`, `ban`), in
 single quotes otherwise (`'two words'`, `''` for an unset ID, an empty list or an empty string),
 and as `$'…'` with `\n`, `\t`, `\'` and `\\` escapes when it holds a newline or a tab, so the row
 stays on one line (bash, zsh and current POSIX shells read it). `set` trims every value; a stored
@@ -97,9 +102,13 @@ that doesn't decode is shown as its stored JSON (`"kick"`), as is a key no setti
   written only if all of it is valid; otherwise nothing is written and every problem is listed by
   key. Set several keys at once when one rule spans them (`honeypot_action softban
   honeypot_delete_messages 1h`), or to fix an invalid group in one go. Values are stored in their
-  canonical form (`60m` becomes `1h0m0s`); setting the value a key already has writes nothing.
+  canonical form (`60m` becomes `1h`, `48h` becomes `2d`); setting the value a key already has writes nothing.
   After a write it lists the keys whose stored value changed (`key = value`, `reset to the
   default`, `removed`), which can include a key whose stored form was rewritten canonically.
+- **Problems** are listed one per line by key, with other settings and their values named by key
+  and value: `honeypot_delete_messages: must be above 0 when honeypot_action is softban`. The
+  dashboard shows the same message with labels: `Delete history must be above 0 when Action is
+  Softban.`
 - **`reset`** removes keys from the group, so they take their defaults (and follow them when a later
   version changes them). It also removes a stored key no setting knows.
 - **`history`** lists the group's versions, newest first (20 by default; `--limit` up to 1000): how
@@ -169,7 +178,7 @@ neither is not logged. See [logging.md](logging.md).
 | `LOG_CHANNEL_MEMBER_UPDATES` | `shared` `log_member_updates` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |
 | `LOG_CHANNEL_MOD` | `shared` `log_mod` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
 | `LOG_IGNORED_CHANNEL_IDS` | `modlog` `ignored_channels` | none | Channels whose message edits and deletes are not logged, and whose messages aren't cached. The log channels themselves are always ignored. |
-| `MESSAGE_CACHE_TTL` | `modlog` `message_cache_ttl` | `168h` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
+| `MESSAGE_CACHE_TTL` | `modlog` `message_cache_ttl` | `1w` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
 
 ## Anti-spam
 
@@ -183,7 +192,7 @@ neither is not logged. See [logging.md](logging.md).
 |---|---|---|---|---|
 | `HONEYPOT_CHANNEL_ID` | `antispam` `honeypot_channel` | none (off) | ID | The channel nobody should post in; threads and forum posts under it count too. |
 | `HONEYPOT_ACTION` | `antispam` `honeypot_action` | `ban` | `ban`, `softban` (any case) | `softban` bans and immediately unbans, which only deletes the author's recent messages. |
-| `HONEYPOT_DELETE_MESSAGES` | `antispam` `honeypot_delete_messages` | `1h` | `0` to `168h`; above `0` with `softban` | Message history Discord deletes with the ban. `0` with `softban` is an error: that softban would delete nothing and amount to a kick. |
+| `HONEYPOT_DELETE_MESSAGES` | `antispam` `honeypot_delete_messages` | `1h` | `0` to `1w`; above `0` with `softban` | Message history Discord deletes with the ban. `0` with `softban` is an error: that softban would delete nothing and amount to a kick. |
 
 ## Anti-spam: cross-channel duplicates
 
@@ -192,7 +201,7 @@ neither is not logged. See [logging.md](logging.md).
 | `DUPLICATE_CHANNELS` | `antispam` `duplicate_channels` | `3` | ≥ 2 | Distinct channels the same content must reach to trigger. |
 | `DUPLICATE_WINDOW` | `antispam` `duplicate_window` | `30s` | above `0` | How far back copies count. |
 | `DUPLICATE_MIN_TEXT_LENGTH` | `antispam` `duplicate_min_text_length` | `10` | ≥ 1 | Normalised texts shorter than this many characters are ignored. Attachments always count. |
-| `DUPLICATE_TIMEOUT` | `antispam` `duplicate_timeout` | `1h` | `1s` to `671h59m` | Length of the timeout: up to a minute under Discord's 28-day maximum, so a clock slightly ahead of Discord's isn't refused. |
+| `DUPLICATE_TIMEOUT` | `antispam` `duplicate_timeout` | `1h` | `1s` to `27d23h59m` | Length of the timeout: up to a minute under Discord's 28-day maximum, so a clock slightly ahead of Discord's isn't refused. |
 | `ANTISPAM_ALERT_ROLE_ID` | `antispam` `alert_role` | none | ID | Role pinged on duplicate-spam alerts, outside shadow mode only. The ping notifies only if the role is mentionable or the bot has Mention Everyone. |
 
 ## Tests only

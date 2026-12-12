@@ -13,6 +13,7 @@ import (
 
 // Setting keys that Validate names.
 const (
+	keyHoneypotAction         = "honeypot_action"
 	keyHoneypotDeleteMessages = "honeypot_delete_messages"
 	keyDuplicateChannels      = "duplicate_channels"
 	keyDuplicateWindow        = "duplicate_window"
@@ -38,34 +39,32 @@ type Settings struct {
 
 // maxTimeout is the longest timeout anti-spam sets: a minute under Discord's 28 days, so a
 // clock running a little ahead of Discord's doesn't get it refused.
-const maxTimeout = 28*24*time.Hour - time.Minute
+const maxTimeout = 28*core.Day - time.Minute
+
+// maxDeleteSpan is the longest message history Discord deletes with a ban.
+const maxDeleteSpan = 7 * core.Day
 
 // Validate reports values Discord or the detector can't work with, by setting key.
 func (s Settings) Validate() error {
 	errs := core.CheckRoles(keyExemptRoles, s.ExemptRoles)
 	switch {
-	case s.HoneypotDeleteSpan < 0 || s.HoneypotDeleteSpan > 7*24*time.Hour:
-		errs = append(errs, core.FieldError{Field: keyHoneypotDeleteMessages, Msg: "must be between 0 and 168h"})
+	case s.HoneypotDeleteSpan < 0 || s.HoneypotDeleteSpan > maxDeleteSpan:
+		errs = append(errs, core.NewFieldError(keyHoneypotDeleteMessages, core.MsgBetween, time.Duration(0), maxDeleteSpan))
 	case s.HoneypotAction == ActionSoftban && s.HoneypotDeleteSpan == 0:
-		errs = append(errs, core.FieldError{
-			Field: keyHoneypotDeleteMessages,
-			Msg:   "must be above 0 with honeypot_action softban (a softban that deletes nothing is a kick)",
-		})
+		errs = append(errs, core.NewFieldError(keyHoneypotDeleteMessages, core.MsgAboveZeroWhen,
+			core.KeyRef(keyHoneypotAction), core.ValueRef(keyHoneypotAction, string(ActionSoftban))))
 	}
 	if s.DupTimeout < time.Second || s.DupTimeout > maxTimeout {
-		errs = append(errs, core.FieldError{
-			Field: keyDuplicateTimeout,
-			Msg:   "must be between 1s and 671h59m (a minute under Discord's 28 days)",
-		})
+		errs = append(errs, core.NewFieldError(keyDuplicateTimeout, core.MsgBetween, time.Second, maxTimeout))
 	}
 	if s.Dup.Channels < 2 {
-		errs = append(errs, core.FieldError{Field: keyDuplicateChannels, Msg: "must be at least 2"})
+		errs = append(errs, core.NewFieldError(keyDuplicateChannels, core.MsgAtLeast, 2))
 	}
 	if s.Dup.Window <= 0 {
-		errs = append(errs, core.FieldError{Field: keyDuplicateWindow, Msg: "must be above 0"})
+		errs = append(errs, core.NewFieldError(keyDuplicateWindow, core.MsgAboveZero))
 	}
 	if s.DupMinTextLen < 1 {
-		errs = append(errs, core.FieldError{Field: keyDuplicateMinTextLength, Msg: "must be at least 1"})
+		errs = append(errs, core.NewFieldError(keyDuplicateMinTextLength, core.MsgAtLeast, 1))
 	}
 	return errors.Join(errs...)
 }
@@ -85,7 +84,7 @@ func DefaultSettings() Settings {
 
 // SettingsSpec describes anti-spam's settings group.
 func SettingsSpec() settings.Spec[Settings] {
-	const honeypot, dup = "Honeypot", "Duplicates"
+	const honeypot, dup, alerts = "Honeypot", "Duplicate messages", "Alerts"
 	return settings.Spec[Settings]{
 		Name:    "antispam",
 		Module:  "antispam",
@@ -93,13 +92,12 @@ func SettingsSpec() settings.Spec[Settings] {
 		Default: DefaultSettings,
 		Fields: []settings.Field[Settings]{
 			settings.Shadow(func(s *Settings) *bool { return &s.Shadow }),
-			settings.ExemptRoles(func(s *Settings) *[]snowflake.ID { return &s.ExemptRoles }),
 			settings.Channel("honeypot_channel", func(s *Settings) *snowflake.ID { return &s.HoneypotChannel }, settings.Opts{
 				Label: "Channel", Help: "Nobody should post here; threads and forum posts under it count too.",
 				Section:      honeypot,
 				ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildText, discord.ChannelTypeGuildForum},
 			}),
-			settings.Enum("honeypot_action", func(s *Settings) *Action { return &s.HoneypotAction },
+			settings.Enum(keyHoneypotAction, func(s *Settings) *Action { return &s.HoneypotAction },
 				[]settings.Choice{{Value: string(ActionBan), Label: "Ban"}, {Value: string(ActionSoftban), Label: "Softban"}},
 				settings.Opts{
 					Label: "Action", Help: "softban bans and unbans at once, deleting recent messages.", Section: honeypot,
@@ -120,8 +118,9 @@ func SettingsSpec() settings.Spec[Settings] {
 				Label: "Timeout", Help: "How long the author is timed out.", Section: dup,
 			}),
 			settings.Role("alert_role", func(s *Settings) *snowflake.ID { return &s.AlertRoleID }, settings.Opts{
-				Label: "Alert role", Help: "Pinged on duplicate-spam alerts.", Section: dup,
+				Label: "Alert role", Help: "Pinged on duplicate-spam alerts.", Section: alerts,
 			}),
+			settings.ExemptRoles(func(s *Settings) *[]snowflake.ID { return &s.ExemptRoles }),
 		},
 	}
 }

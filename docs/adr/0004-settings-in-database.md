@@ -535,3 +535,32 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   `settings: env differs from stored value, ignored` with `fix` `kei-kun settings set <group> <key>
   <value>` (no dashboard yet); `ErrNotSeeded` reads `settings not seeded (bot not started yet)`; the
   CLI prints `<group> (<title>): not stored` and `no settings tables (bot not started yet)`.
+- 2026-12-12, `settings-polish`: **Every field has a section** (`Opts.Section`, the dashboard
+  form's heading) and a section's fields are listed together; `CheckSpec` refuses either. `Shadow`
+  comes with section `Mode`, `ExemptRoles` with `Exemptions`. Anti-spam's sections are Mode,
+  Honeypot, Duplicate messages, Alerts, Exemptions; `shared`'s Staff and Log channels; `modlog`'s
+  Message logging. **`core.FieldError` is a message ID and typed arguments**: `{Field, ID, Args}`,
+  built with `core.NewFieldError(key, id, args...)`. The English text of each ID is in one catalog,
+  `core.EnglishCatalog` (`internal/core/messages.go`), with `%s` per argument; IDs are stable and
+  generic (`above_zero`, `between`, `above_zero_when`, `not_choice`, the decode messages), so a
+  translation catalog keyed by them can plug in (ADR 0007) and may reorder arguments. Arguments are
+  typed: `core.Ref` (`KeyRef(key)`, another setting; `ValueRef(key, values...)`, values of one),
+  `core.Quoted` (input), `time.Duration`, numbers; `core.TextError` passes on text from outside the
+  catalog (group-level, untranslated). `Render(catalog, ref)` fills a catalog's text; `Error()`
+  (CLI, logs, always English) gives keys and values (`honeypot_delete_messages: must be above 0
+  when honeypot_action is softban`), `settings.FormMessage(fields, err)` (dashboard) labels and
+  choice labels (`Delete history must be above 0 when Action is Softban.`). Messages follow the
+  setting's name, lowercase, without a period. The struct is no longer comparable (`Args []any`,
+  read-only once built); `Msg()` is the English message. Labels, help, section titles and choice
+  labels stay English strings in the spec; IDs for them derive from the spec
+  (`<group>.<key>.label`, `.help`, `<group>.<key>.<value>`), which ADR 0007 decides. **Durations
+  take `d` and `w`**: `core.ParseDuration` is Go's syntax plus `d` (24h) and `w` (7d) in any
+  combination, used by decoding, `ParseText` and the env seeds; `core.FormatDuration` prints the
+  shortest exact form, largest unit first and each part below the next (`24h` → `1d`, `90m` →
+  `1h30m`), days as weeks only when whole (`7d` → `1w`, `9d` stays), zero as `0`. Both live in
+  `core` because messages render duration arguments. **Stored durations change format**: the
+  document holds `FormatDuration`'s text (`"1d"`, `"1h30m"`), the same as `FormatText` and the CLI
+  print, instead of Go's (`"24h0m0s"`). Go's form still decodes, so existing documents stay valid
+  without a migration; a group's next write rewrites its durations in the new form (canonical
+  storage), and `Differs` compares both sides re-encoded, so the env check doesn't flag the change
+  of form.

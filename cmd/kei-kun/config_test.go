@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hazptr/kei-kun/internal/antispam"
 	"github.com/hazptr/kei-kun/internal/core"
@@ -222,7 +223,7 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"boolean", map[string]string{"SHADOW_MODE": "maybe"}, "SHADOW_MODE"},
 		{"integer", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "ten"}, "DUPLICATE_MIN_TEXT_LENGTH"},
 		{"integer, not whole", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "1.5"}, "DUPLICATE_MIN_TEXT_LENGTH"},
-		{"duration", map[string]string{"MESSAGE_CACHE_TTL": "7d"}, "MESSAGE_CACHE_TTL"},
+		{"duration", map[string]string{"MESSAGE_CACHE_TTL": "7y"}, "MESSAGE_CACHE_TTL"},
 		{"duration, window", map[string]string{"DUPLICATE_WINDOW": "30"}, "DUPLICATE_WINDOW"},
 		{"cache TTL zero", map[string]string{"MESSAGE_CACHE_TTL": "0s"}, "message_cache_ttl"},
 		{"cache TTL negative", map[string]string{"MESSAGE_CACHE_TTL": "-1h"}, "message_cache_ttl"},
@@ -310,6 +311,23 @@ func TestSeedAllErrorsAtOnce(t *testing.T) {
 }
 
 // TestLoadConfigLimits checks that the documented limits themselves are accepted.
+// TestSeedDurations: seeds read durations with the settings' parser, days and weeks included.
+func TestSeedDurations(t *testing.T) {
+	t.Parallel()
+	m := base()
+	maps.Copy(m, map[string]string{
+		"HONEYPOT_DELETE_MESSAGES": "1d12h", "DUPLICATE_WINDOW": "90s", "DUPLICATE_TIMEOUT": "1w2d", "MESSAGE_CACHE_TTL": "2w",
+	})
+	_, as, ml, err := seedAll(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if as.HoneypotDeleteSpan != 36*time.Hour || as.Dup.Window != 90*time.Second || as.DupTimeout != 9*24*time.Hour ||
+		ml.CacheTTL != 14*24*time.Hour {
+		t.Errorf("seeded %v %v %v %v", as.HoneypotDeleteSpan, as.Dup.Window, as.DupTimeout, ml.CacheTTL)
+	}
+}
+
 func TestLoadConfigLimits(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -318,6 +336,8 @@ func TestLoadConfigLimits(t *testing.T) {
 	}{
 		{"no deleted history", map[string]string{"HONEYPOT_DELETE_MESSAGES": "0"}},
 		{"7 days of history", map[string]string{"HONEYPOT_DELETE_MESSAGES": "168h"}},
+		{"a week of history", map[string]string{"HONEYPOT_DELETE_MESSAGES": "1w"}},
+		{"longest timeout in days", map[string]string{"DUPLICATE_TIMEOUT": "27d23h59m"}},
 		{"shortest timeout", map[string]string{"DUPLICATE_TIMEOUT": "1s"}},
 		{"longest timeout", map[string]string{"DUPLICATE_TIMEOUT": "671h59m"}},
 		{"shortest text length", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "1"}},

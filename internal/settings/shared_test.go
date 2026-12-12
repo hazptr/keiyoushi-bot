@@ -24,11 +24,11 @@ func TestSharedSpec(t *testing.T) {
 		if !i.Optional || i.Shadow {
 			t.Errorf("%s: want optional, no shadow", i.Key)
 		}
-		got = append(got, i.Key+" "+string(i.Kind))
+		got = append(got, i.Key+" "+string(i.Kind)+" "+i.Section)
 	}
 	want := []string{
-		"staff_roles roles", "log_messages channel", "log_members channel",
-		"log_member_updates channel", "log_mod channel",
+		"staff_roles roles Staff", "log_messages channel Log channels", "log_members channel Log channels",
+		"log_member_updates channel Log channels", "log_mod channel Log channels",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("fields = %v, want %v", got, want)
@@ -59,13 +59,12 @@ func TestSharedDecode(t *testing.T) {
 func TestSharedValidateKeys(t *testing.T) {
 	t.Parallel()
 	_, _, problems := load(SharedSpec(), parseDoc(t, `{"staff_roles": ["5", "5"]}`))
-	want := []core.FieldError{{Field: "staff_roles", Msg: "5 listed twice"}}
-	if !slices.Equal(problems, want) {
-		t.Errorf("problems = %v, want %v", problems, want)
+	if len(problems) != 1 || problems[0].Error() != "staff_roles: lists 5 twice" {
+		t.Errorf("problems = %v, want staff_roles: lists 5 twice", problems)
 	}
 	// A zero role can't come from a document (decode refuses it) but can from a value.
 	got := fieldErrors(SharedSpec(), core.Shared{StaffRoles: []snowflake.ID{0}}.Validate())
-	if want := []core.FieldError{{Field: "staff_roles", Msg: "zero role ID"}}; !slices.Equal(got, want) {
+	if want := []core.FieldError{core.NewFieldError("staff_roles", core.MsgText, "contains 0")}; !sameProblems(got, want) {
 		t.Errorf("fieldErrors = %v, want %v", got, want)
 	}
 }

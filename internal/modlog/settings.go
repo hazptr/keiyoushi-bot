@@ -22,7 +22,7 @@ type Settings struct {
 func (s Settings) Validate() error {
 	if s.CacheTTL <= 0 {
 		// A purge with a TTL of 0 or less empties the cache on every run.
-		return core.FieldError{Field: keyMessageCacheTTL, Msg: "must be above 0"}
+		return core.NewFieldError(keyMessageCacheTTL, core.MsgAboveZero)
 	}
 	return nil
 }
@@ -34,6 +34,7 @@ func DefaultSettings() Settings {
 
 // SettingsSpec describes modlog's settings group. It only observes, so it has no shadow mode.
 func SettingsSpec() settings.Spec[Settings] {
+	const section = "Message logging"
 	return settings.Spec[Settings]{
 		Name:    "modlog",
 		Module:  "modlog",
@@ -41,10 +42,10 @@ func SettingsSpec() settings.Spec[Settings] {
 		Default: DefaultSettings,
 		Fields: []settings.Field[Settings]{
 			settings.Channels("ignored_channels", func(s *Settings) *[]snowflake.ID { return &s.IgnoredChannels }, settings.Opts{
-				Label: "Ignored channels", Help: "Edits and deletes here aren't logged or cached.",
+				Label: "Ignored channels", Help: "Edits and deletes here aren't logged or cached.", Section: section,
 			}),
 			settings.Duration(keyMessageCacheTTL, func(s *Settings) *time.Duration { return &s.CacheTTL }, settings.Opts{
-				Label: "Message cache", Help: "How long message content is kept for edit and delete logs.",
+				Label: "Message cache", Help: "How long message content is kept for edit and delete logs.", Section: section,
 			}),
 		},
 	}

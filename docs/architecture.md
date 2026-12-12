@@ -48,7 +48,7 @@ describes the groups and hands them to `settingscli.Run`, the settings CLI
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `settings`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`, for staff only (`core.Shared.IsStaff`): version, uptime, gateway latency and a line per row of the host's health report. It takes `shared`, or the empty group (owner and Administrators) while `shared` is invalid. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
-| `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a `Validate` error by setting key) and the shared settings group `Shared` with the bot's one staff rule (`Shared.IsStaff` over a `Member`: the guild's owner, Administrators, staff roles; `MemberFromCache` builds the `Member` from the gateway caches through `MemberCache`, failing when the guild or a role isn't cached), `HasAnyRole` and `CheckRoles` for role-list settings. No other logic. | disgo |
+| `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a setting's problem by key: a message ID from the English catalog and typed arguments, other settings named through `Ref`s, so each editor renders keys or labels), `ParseDuration`/`FormatDuration` (Go's syntax plus `d` and `w`) and the shared settings group `Shared` with the bot's one staff rule (`Shared.IsStaff` over a `Member`: the guild's owner, Administrators, staff roles; `MemberFromCache` builds the `Member` from the gateway caches through `MemberCache`, failing when the guild or a role isn't cached), `HasAnyRole` and `CheckRoles` for role-list settings. No other logic. | disgo |
 | `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` and `FormatText` for text input and output, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically), the spec of `core.Shared`, and the registry and store: `Register`/`Describe`, `Load`, `Write`, `Set`, `History`, `Unavailable`. Owns `guild_settings` and `guild_settings_audit` (`queries.sql`, wrapped in `queries.go`). Imports no feature. | `core`, `db`, disgo, pgx |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
@@ -275,17 +275,21 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
 - **Spec.** A group's `settings.Spec` lists one field per leaf of its struct, built with the
   constructors `Bool`, `Int`, `Duration`, `String`, `Enum`, `Channel`, `Channels`, `Role`, `Roles`,
   `Shadow` and `ExemptRoles` (both with fixed keys), each with a key (`[a-z0-9_]`), an accessor (`func(*T) *V`) and form options (label, help,
-  section, optional, maximum length, channel types). One list drives encoding, decoding, text input
+  section, optional, maximum length, channel types); every field has a section, a section's fields
+  listed together. One list drives encoding, decoding, text input
   and, later, the dashboard form. `settings.CheckSpec` checks a spec; each group's tests call it.
-- **Document.** A group is stored as a JSON object: IDs as decimal strings, durations as Go strings
-  (`"30s"`), enums and strings as strings, lists as arrays, an unset ID as `null`. Decoding starts from
+- **Document.** A group is stored as a JSON object: IDs as decimal strings, durations in their
+  shortest exact form with `w`/`d`/`h`/`m`/`s` units (`"30s"`, `"1d12h"`; Go's `"36h0m0s"` still
+  decodes), enums and strings as strings, lists as arrays, an unset ID as `null`. Decoding starts from
   the defaults, so an absent key takes its default; a value that doesn't decode is a
   `core.FieldError` for its key, as is a blank string that isn't optional or one with whitespace at
   either end (text input is trimmed, so every stored string reads back from its text) (IDs and lists may always
   be unset; requiring one is `Validate`'s rule). Keys no
   field knows are reported and kept: writes patch the stored document.
 - **Validation.** `Validate` returns `core.FieldError`s (values) by key, joined; a cross-field rule names the
-  field to change. Any other error is about the group as a whole. Bounds live only in `Validate`. A
+  field to change. Its message is a catalog ID with typed arguments (`core.KeyRef`, `core.ValueRef`,
+  durations, numbers): the CLI shows keys and values (`err.Error()`), the dashboard labels and choice
+  labels (`settings.FormMessage`). Any other error is about the group as a whole. Bounds live only in `Validate`. A
   stored document's problems are reported in one list: the values that don't decode, then
   `Validate`'s on the rest (fields that didn't decode keep their defaults for it, and its problems
   about them are dropped), so one edit can repair everything.
@@ -296,7 +300,7 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   moved), patch, decode and validate the whole document (`ValidationError`), write version + 1 and
   its audit row. A patch sets keys (`null` clears an ID or list) and resets keys, which removes
   them so they take their defaults; keys it doesn't touch are kept, unknown ones included. Known
-  keys are stored in canonical form (`"1h0m0s"`), and a patch that changes nothing writes nothing.
+  keys are stored in canonical form (`"1h30m"`, `"1w"`), and a patch that changes nothing writes nothing.
   A migration that reshapes a group's document rewrites its latest audit row the same way.
 - **Registry.** `settings.Register` (the bot) seeds a missing row once, as version 1 from the seed
   function or the defaults, then loads the row: the database wins, and the result lists the keys

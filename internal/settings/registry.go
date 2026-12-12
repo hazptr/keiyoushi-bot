@@ -204,7 +204,7 @@ func seedGroup[T core.Settings](ctx context.Context, r *Registry, s Spec[T], see
 }
 
 // differs lists the keys, in spec order, where seed's value isn't the stored one. Both sides
-// are compared encoded, so equal values written differently ("60m", "1h0m0s") match; a key
+// are compared encoded, so equal values written differently ("60m", "1h0m0s", "1h") match; a key
 // absent from the document stands for its default, and one that doesn't decode differs.
 func differs[T core.Settings](s Spec[T], stored map[string]json.RawMessage, seed T) ([]string, error) {
 	cur, _, problems := decode(s, stored)

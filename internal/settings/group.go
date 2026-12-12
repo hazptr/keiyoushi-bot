@@ -155,7 +155,7 @@ func (t *typed[T]) evaluate(doc map[string]json.RawMessage) evaluation {
 	}
 	encoded, err := encode(t.spec, v)
 	if err != nil {
-		return evaluation{problems: []core.FieldError{{Msg: err.Error()}}}
+		return evaluation{problems: []core.FieldError{core.TextError(err.Error())}}
 	}
 	ev := evaluation{encoded: encoded}
 	if t.live != nil {
@@ -236,7 +236,7 @@ func (g *Group) Load(ctx context.Context) (Doc, error) {
 // next version with an audit row. It never seeds (ErrNotSeeded) and installs nothing: the
 // bot's live value changes through Set, or on its next start.
 //
-// Each field the document holds is stored in its canonical form (a duration as "1h0m0s", text as
+// Each field the document holds is stored in its canonical form (a duration as "1h30m", text as
 // it decodes), unknown keys as they are. A patch that leaves the document as it is writes
 // nothing and returns the current Doc.
 //
@@ -408,7 +408,7 @@ func (g *Group) Snapshot() Doc {
 func (g *Group) Check(p Patch) []core.FieldError {
 	values, err := g.applyPatch(g.Snapshot().Values, p)
 	if err != nil {
-		return []core.FieldError{{Msg: err.Error()}}
+		return []core.FieldError{core.TextError(err.Error())}
 	}
 	return g.impl.evaluate(values).problems
 }

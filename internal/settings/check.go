@@ -11,7 +11,7 @@ import (
 )
 
 // CheckSpec checks a spec: names and keys valid and unique, each field's options fitting its
-// kind, every leaf of T reached by exactly one field (by reflection, here only), at most one
+// kind, every field in a section and each section's fields listed together, every leaf of T reached by exactly one field (by reflection, here only), at most one
 // Shadow field and its default true, and a default that validates and survives encoding and
 // decoding unchanged (checked once the fields are sound). Each group's tests call it.
 func CheckSpec[T core.Settings](s Spec[T]) error {
@@ -50,9 +50,16 @@ func validName(s string, sep rune) bool {
 func checkFields[T any](fields []Field[T]) []error {
 	var errs []error
 	seen := make(map[string]bool, len(fields))
+	sections := make(map[string]bool)
 	shadows := 0
+	prev := ""
 	for _, f := range fields {
 		i := f.Info()
+		if i.Section != prev && sections[i.Section] {
+			errs = append(errs, fmt.Errorf("key %q: section %q is split; list its fields together", i.Key, i.Section))
+		}
+		sections[i.Section] = true
+		prev = i.Section
 		if !validName(i.Key, '_') {
 			errs = append(errs, fmt.Errorf("key %q: want [a-z0-9_]+", i.Key))
 		}
@@ -78,6 +85,9 @@ func checkOpts(i FieldInfo) []error {
 	var errs []error
 	if i.Label == "" {
 		errs = append(errs, errors.New("no label"))
+	}
+	if i.Section == "" {
+		errs = append(errs, errors.New("no section"))
 	}
 	switch i.Kind {
 	case KindBool, KindInt, KindDuration, KindEnum:

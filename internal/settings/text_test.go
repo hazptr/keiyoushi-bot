@@ -28,13 +28,22 @@ func TestParseText(t *testing.T) {
 		{"bool", "on", "true", "true", ""},
 		{"bool short", "on", "0", "false", ""},
 		{"bool trimmed", "on", " T ", "true", ""},
-		{"bool bad", "on", "yes", "", "want true or false"},
-		{"bool empty", "on", "", "", "want true or false"},
+		{"bool bad", "on", "yes", "", "must be true or false"},
+		{"bool empty", "on", "", "", "must be true or false"},
 		{"int", "count", "-7", "-7", ""},
-		{"int fraction", "count", "1.5", "", "want a whole number"},
-		{"int empty", "count", "", "", "want a whole number"},
+		{"int fraction", "count", "1.5", "", "must be a whole number"},
+		{"int empty", "count", "", "", "must be a whole number"},
 		{"duration", "wait", "90s", `"1m30s"`, ""},
-		{"duration bad", "wait", "7d", "", `want a duration such as "30s"`},
+		{"duration in minutes", "wait", "90m", `"1h30m"`, ""},
+		{"duration in hours", "wait", "24h", `"1d"`, ""},
+		{"duration in days", "wait", "1d", `"1d"`, ""},
+		{"duration in weeks", "wait", "1w", `"1w"`, ""},
+		{"duration weeks and days", "wait", "1w2d", `"9d"`, ""},
+		{"duration days and hours", "wait", "1d12h", `"1d12h"`, ""},
+		{"duration seven days", "wait", "7d", `"1w"`, ""},
+		{"duration Go form", "wait", "1h0m0s", `"1h"`, ""},
+		{"duration bad unit", "wait", "7y", "", "must be a duration (30s, 1h30m, 7d)"},
+		{"duration no unit", "wait", "7", "", "must be a duration (30s, 1h30m, 7d)"},
 		{"string trimmed", "name", " a b \n", `"a b"`, ""},
 		{"string keeps inner newline", "name", "a\nb", `"a\nb"`, ""},
 		{"string with NUL", "name", "a\x00b", "", "contains a control character other than newline or tab"},
@@ -42,16 +51,16 @@ func TestParseText(t *testing.T) {
 		{"required string blank", "name", " \t ", "", "must be set"},
 		{"optional string blank", "note", "  ", `""`, ""},
 		{"optional string unset", "note", "", `""`, ""},
-		{"string too long", "note", "abcd", "", "longer than 3 characters"},
+		{"string too long", "note", "abcd", "", "must be at most 3 characters"},
 		{"enum", "mode", "b", `"b"`, ""},
-		{"enum bad", "mode", "c", "", "want one of a, b"},
-		{"enum empty", "mode", "", "", "want one of a, b"},
+		{"enum bad", "mode", "c", "", "must be one of a, b"},
+		{"enum empty", "mode", "", "", "must be one of a, b"},
 		{"channel", "room", "123", `"123"`, ""},
 		{"channel trimmed", "room", " 123\n", `"123"`, ""},
 		{"channel unset", "room", "", `null`, ""},
-		{"channel above BIGINT", "room", "9223372036854775808", "", `"9223372036854775808": not an ID`},
-		{"channel zero", "room", "0", "", "0: not an ID"},
-		{"channel mention", "room", "<#123>", "", `"<#123>": not an ID`},
+		{"channel above BIGINT", "room", "9223372036854775808", "", `must be an ID, not "9223372036854775808"`},
+		{"channel zero", "room", "0", "", `must be an ID, not "0"`},
+		{"channel mention", "room", "<#123>", "", `must be an ID, not "<#123>"`},
 		{"role unset", "role", "", `null`, ""},
 		{"role", "role", "9", `"9"`, ""},
 		{"list by commas", "rooms", "1,2", `["1","2"]`, ""},
@@ -60,8 +69,8 @@ func TestParseText(t *testing.T) {
 		{"list one", "roles", "5", `["5"]`, ""},
 		{"list unset", "roles", "", `[]`, ""},
 		{"list given only separators", "rooms", " , ", `[]`, ""},
-		{"list bad entry", "roles", "1,x", "", `"x": not an ID`},
-		{"list zero", "roles", "1 0", "", "0: not an ID"},
+		{"list bad entry", "roles", "1,x", "", `contains "x", not an ID`},
+		{"list zero", "roles", "1 0", "", `contains "0", not an ID`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,7 +83,7 @@ func TestParseText(t *testing.T) {
 				return
 			}
 			var fe core.FieldError
-			if !errors.As(err, &fe) || fe.Field != tt.key || fe.Msg != tt.msg || raw != nil {
+			if !errors.As(err, &fe) || fe.Field != tt.key || fe.Msg() != tt.msg || raw != nil {
 				t.Errorf("ParseText(%q) = %s, %v; want a FieldError for %s: %s", tt.in, raw, err, tt.key, tt.msg)
 			}
 		})
@@ -127,7 +136,9 @@ func TestFormatText(t *testing.T) {
 	}{
 		{"bool", "on", `true`, "true", ""},
 		{"int", "count", `-7`, "-7", ""},
-		{"duration", "wait", `"90m"`, "1h30m0s", ""},
+		{"duration", "wait", `"90m"`, "1h30m", ""},
+		{"duration Go form", "wait", `"168h0m0s"`, "1w", ""},
+		{"duration in days", "wait", `"36h"`, "1d12h", ""},
 		{"string", "name", `"a b"`, "a b", ""},
 		{"optional string empty", "note", `""`, "", ""},
 		{"enum", "mode", `"b"`, "b", ""},
@@ -136,10 +147,10 @@ func TestFormatText(t *testing.T) {
 		{"list", "rooms", `["1","2"]`, "1,2", ""},
 		{"list empty", "roles", `[]`, "", ""},
 		{"list null", "roles", `null`, "", ""},
-		{"bool bad", "on", `"yes"`, "", "want true or false"},
-		{"enum not a choice", "mode", `"c"`, "", "want one of a, b"},
-		{"list bad entry", "roles", `["1","x"]`, "", `"x": not an ID`},
-		{"string too long", "note", `"abcd"`, "", "longer than 3 characters"},
+		{"bool bad", "on", `"yes"`, "", "must be true or false"},
+		{"enum not a choice", "mode", `"c"`, "", "must be one of a, b"},
+		{"list bad entry", "roles", `["1","x"]`, "", `contains "x", not an ID`},
+		{"string too long", "note", `"abcd"`, "", "must be at most 3 characters"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,7 +163,7 @@ func TestFormatText(t *testing.T) {
 				return
 			}
 			var fe core.FieldError
-			if !errors.As(err, &fe) || fe.Field != tt.key || fe.Msg != tt.msg || got != "" {
+			if !errors.As(err, &fe) || fe.Field != tt.key || fe.Msg() != tt.msg || got != "" {
 				t.Errorf("FormatText(%s) = %q, %v; want a FieldError for %s: %s", tt.raw, got, err, tt.key, tt.msg)
 			}
 		})
@@ -176,7 +187,12 @@ func TestFormatTextRoundTrip(t *testing.T) {
 		{"shadow", `false`},
 		{"count", `-4`},
 		{"limit", `5`},
-		{"wait", `"2m0s"`},
+		{"wait", `"2m"`},
+		{"wait", `"1d12h"`},
+		{"wait", `"2w"`},
+		{"wait", `"17d"`},
+		{"wait", `"27d23h59m"`},
+		{"wait", `"0"`},
 		{"name", `"plain"`},
 		{"name", `"say \"hi\" it's"`},
 		{"name", `"back\\slash \\n"`},
@@ -202,6 +218,24 @@ func TestFormatTextRoundTrip(t *testing.T) {
 		again, err := ParseText(fi, text)
 		if err != nil || !sameJSON(t, again, json.RawMessage(sv.raw)) {
 			t.Errorf("%s: %s -> %q -> %s, %v", sv.key, sv.raw, text, again, err)
+		}
+	}
+	// Go's form, as documents written before d and w hold it, reads back as the same duration.
+	for _, raw := range []string{`"1h0m0s"`, `"168h0m0s"`, `"671h59m0s"`, `"1.5h"`, `"1.5ms"`} {
+		want, err := decodeDuration(info["wait"], json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		text, err := FormatText(info["wait"], json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		again, err := ParseText(info["wait"], text)
+		if err != nil {
+			t.Fatalf("%s -> %q: %v", raw, text, err)
+		}
+		if got, err := decodeDuration(info["wait"], again); err != nil || got != want {
+			t.Errorf("%s -> %q -> %s = %v, want %v", raw, text, again, got, want)
 		}
 	}
 	for _, raw := range []string{`" padded"`, `"padded "`, `"\npadded"`} {

@@ -256,11 +256,14 @@ module:
 
 1. A `Settings` struct in the package, with `Validate` returning `core.FieldError`s by key, by value
    (not pointer), joined with `errors.Join`; a cross-field rule names the field to change. An ID or
-   list that must be set is a `Validate` rule: the kinds themselves allow unset.
+   list that must be set is a `Validate` rule: the kinds themselves allow unset. See
+   [Field errors](#field-errors) for the message.
 2. `DefaultSettings()`: safe values, shadow on. Empty lists are `nil`; each call returns fresh
    slices, since the value becomes a read-only snapshot.
-3. `SettingsSpec()`: one field per leaf of the struct, keyed `[a-z0-9_]`; `settings.Shadow` if the
-   module acts on members or messages. Bounds stay in `Validate`, not in the field's help.
+3. `SettingsSpec()`: one field per leaf of the struct, keyed `[a-z0-9_]`, each in a section
+   (`Opts.Section`, the form's heading), a section's fields listed together; `settings.Shadow` if
+   the module acts on members or messages (section `Mode`, listed first). Bounds stay in `Validate`,
+   not in the field's help.
 4. A test: `settings.CheckSpec(SettingsSpec())`, plus `Validate` cases checking the `FieldError` key
    of each rule.
 5. `New` takes `core.Source[Settings]`; read `Current()` once per use.
@@ -274,6 +277,13 @@ module:
    seed: the defaults) and the `botSettings` field. The bot registers it from there and the CLI
    (`kei-kun settings`) describes it from there; neither it nor the dashboard page needs further code.
 10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
+
+**Sections.** Every field has a section (`CheckSpec` refuses one without, and a section whose
+fields are split by another): the dashboard groups the form by it, in spec order. Name it after
+what the fields do, in a word or two (`Honeypot`, `Duplicate messages`, `Log channels`).
+`settings.Shadow` comes with section `Mode` and `settings.ExemptRoles` with `Exemptions`; list
+`Mode` first and `Exemptions` last, as anti-spam does (Mode, Honeypot, Duplicate messages, Alerts,
+Exemptions).
 
 **Staff and exempt roles.** There is one staff rule for the whole bot, `core.Shared.IsStaff`: the
 guild's owner, members with Administrator and members with a role in `shared.staff_roles`. Never
@@ -300,19 +310,54 @@ func SettingsSpec() settings.Spec[Settings] {
 		Fields: []settings.Field[Settings]{
 			settings.Shadow(func(s *Settings) *bool { return &s.Shadow }),
 			settings.String("reply", func(s *Settings) *string { return &s.Reply },
-				settings.Opts{Label: "Reply", MaxLen: 2000}),
+				settings.Opts{Label: "Reply", Section: "Reply", MaxLen: 2000}),
 		},
 	}
 }
 ```
 
-Kinds: `Bool`, `Int`, `Duration`, `String` (`MaxLen` in runes; no control characters but newline
+Kinds: `Bool`, `Int`, `Duration` (`core.ParseDuration`: Go's syntax plus `d` and `w`, stored as
+`core.FormatDuration`'s shortest exact form, `1d12h`), `String` (`MaxLen` in runes; no control characters but newline
 and tab), `Enum` (a `~string` type and its `settings.Choice` values with labels),
 `Channel`/`Channels` (`ChannelTypes` filters the picker), `Role`/`Roles` (IDs up to 2⁶³−1). IDs and
 lists may always be unset (`null`, empty), meaning off. `Optional` lets a string be `""`; any other
 string must not be blank nor start or end with whitespace, checked before `Validate` runs. `settings.ParseText` turns trimmed text (a
 CLI argument, a form field) into a value of the field's kind; `""` unsets. `settings.FormatText` is
 its inverse (every stored value's text parses back to it), which `kei-kun settings show` prints.
+
+### Field errors
+
+A problem with a setting is a `core.FieldError`: the key, a message ID from the catalog in
+`internal/core/messages.go` and typed arguments, built with `core.NewFieldError(key, id,
+args...)`. The message is written once, as English text in the catalog, and each editor renders
+it: the CLI and the logs (`err.Error()`) as `key: message` with keys and values, the dashboard
+(`settings.FormMessage(fields, err)`) as one sentence starting with the setting's label, with
+labels and choice labels. The IDs are stable so a translation catalog can be keyed by them; the
+CLI and the logs stay English.
+
+```go
+core.NewFieldError(keyDeleteMessages, core.MsgAboveZeroWhen,
+	core.KeyRef(keyAction), core.ValueRef(keyAction, string(ActionSoftban)))
+// CLI:       honeypot_delete_messages: must be above 0 when honeypot_action is softban
+// dashboard: Delete history must be above 0 when Action is Softban.
+core.NewFieldError(keyTimeout, core.MsgBetween, time.Second, maxTimeout)
+// CLI:       duplicate_timeout: must be between 1s and 27d23h59m
+```
+
+Arguments fill the message's `%s` in order: `core.KeyRef(key)` (another setting: its key, or its
+label on the dashboard), `core.ValueRef(key, values...)` (values of a setting, joined with `, `;
+an enum's as choice labels on the dashboard), `core.Quoted(text)` (input, shown quoted), a
+`time.Duration` (`core.FormatDuration`), a number. Reuse a message when one fits; a new one is a
+`Msg…` constant and its English text in the catalog. Write it to follow the setting's name:
+lowercase, terse, no final period, no explanation (`must be above 0`, `lists 5 twice`). Never put a
+key, a label or input into the text itself. `core.TextError(text)` passes on an error from outside
+the catalog as a group-level problem, untranslated. Tests check both renderings (`antispam`'s
+`TestSettingsMessages`).
+
+Labels, help, section titles and choice labels are English strings in the spec for now. Each has
+a stable place to derive a message ID from (`<group>.<key>.label`, `<group>.<key>.help`,
+`<group>.<key>.<value>`, the section from its first field), so moving them to a catalog is
+mechanical.
 
 ## Writing a query
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -157,7 +158,7 @@ func TestRegisterSeedErrors(t *testing.T) {
 		return v, nil
 	})
 	var ve ValidationError
-	if !errors.As(err, &ve) || !slices.Equal(ve.Fields, []core.FieldError{{Field: "count", Msg: "must not be negative"}}) {
+	if !errors.As(err, &ve) || !sameProblems(ve.Fields, []core.FieldError{core.NewFieldError("count", core.MsgText, "must not be negative")}) {
 		t.Errorf("invalid seed: %v", err)
 	}
 	var n int
@@ -317,8 +318,8 @@ func TestWriteRefused(t *testing.T) {
 	a := Actor{UserID: 1, Via: ViaDashboard}
 	_, err := g.Set(t.Context(), a, Patch{BaseVersion: 1, Values: values("count", "-1", "on", "1")})
 	var ve ValidationError
-	if !errors.As(err, &ve) || !slices.Equal(ve.Fields, []core.FieldError{
-		{Field: "on", Msg: "want true or false"}, {Field: "count", Msg: "must not be negative"},
+	if !errors.As(err, &ve) || !sameProblems(ve.Fields, []core.FieldError{
+		core.NewFieldError("on", core.MsgText, "must be true or false"), core.NewFieldError("count", core.MsgText, "must not be negative"),
 	}) {
 		t.Errorf("invalid patch: %v", err)
 	}
@@ -332,7 +333,7 @@ func TestWriteRefused(t *testing.T) {
 		t.Errorf("refused writes changed something: version %d", version)
 	}
 	// Check sees the same problems without writing.
-	if got := g.Check(Patch{Values: values("count", "-1")}); !slices.Equal(got, []core.FieldError{{Field: "count", Msg: "must not be negative"}}) {
+	if got := g.Check(Patch{Values: values("count", "-1")}); !reflect.DeepEqual(got, []core.FieldError{core.NewFieldError("count", core.MsgText, "must not be negative")}) {
 		t.Errorf("Check = %v", got)
 	}
 	if got := g.Check(Patch{Values: values("count", "2")}); got != nil {
@@ -368,6 +369,25 @@ func TestUnknownKeysKept(t *testing.T) {
 	}
 }
 
+// TestGoFormDurations: a document holding durations in Go's form ("1h0m0s", from before the d
+// and w units) loads unchanged in meaning, and the next write stores them in the short form.
+func TestGoFormDurations(t *testing.T) {
+	t.Parallel()
+	pool := testdb.Pool(t)
+	registerSample(t, newRegistry(pool, guild), nil)
+	setRow(t, pool, `{"wait": "36h0m0s", "count": 4}`)
+	live, rep, g := registerSample(t, newRegistry(pool, guild), nil)
+	if live == nil || rep.Problems != nil || live.Current().Wait != 36*time.Hour {
+		t.Fatalf("Go form: live %v, %+v", live, rep)
+	}
+	if _, err := g.Set(t.Context(), Actor{Via: ViaCLI}, Patch{BaseVersion: 1, Values: values("count", "5")}); err != nil {
+		t.Fatal(err)
+	}
+	if doc, _ := storedRow(t, pool, guild); string(doc["wait"]) != `"1d12h"` || live.Current().Wait != 36*time.Hour {
+		t.Errorf("after write: wait %s, live %v", doc["wait"], live.Current().Wait)
+	}
+}
+
 func TestInvalidStoredGroup(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
@@ -376,8 +396,8 @@ func TestInvalidStoredGroup(t *testing.T) {
 	setRow(t, pool, `{"count": -1, "wait": 5, "limit": 3}`)
 	r := newRegistry(pool, guild)
 	live, rep, g := registerSample(t, r, nil)
-	want := []core.FieldError{{Field: "wait", Msg: `want a duration such as "30s"`}, {Field: "count", Msg: "must not be negative"}}
-	if live != nil || !slices.Equal(rep.Problems, want) {
+	want := []core.FieldError{core.NewFieldError("wait", core.MsgText, "must be a duration (30s, 1h30m, 7d)"), core.NewFieldError("count", core.MsgText, "must not be negative")}
+	if live != nil || !sameProblems(rep.Problems, want) {
 		t.Fatalf("invalid row: live %v, problems %v", live, rep.Problems)
 	}
 	// Other groups of the registry are unaffected.
@@ -387,10 +407,10 @@ func TestInvalidStoredGroup(t *testing.T) {
 		t.Errorf("other group: %v, %+v, %v", l, otherRep, err)
 	}
 	snap := g.Snapshot()
-	if !slices.Equal(snap.Problems, want) || !snap.Restart || string(snap.Values["limit"]) != "3" {
+	if !sameProblems(snap.Problems, want) || !snap.Restart || string(snap.Values["limit"]) != "3" {
 		t.Errorf("snapshot = %+v", snap)
 	}
-	if d, err := g.Load(t.Context()); err != nil || !slices.Equal(d.Problems, want) || !d.Restart {
+	if d, err := g.Load(t.Context()); err != nil || !sameProblems(d.Problems, want) || !d.Restart {
 		t.Errorf("Load = %+v, %v", d, err)
 	}
 	// One fix covering both problems is accepted; the module picks it up on restart.
@@ -566,13 +586,13 @@ func TestSeedRefusesWhatDecodeRefuses(t *testing.T) {
 	for i, tt := range []struct {
 		name   string
 		modify func(*sample)
-		want   core.FieldError
+		want   string // the FieldError's text
 	}{
-		{"blank required string", func(s *sample) { s.Name = "" }, core.FieldError{Field: "name", Msg: "must be set"}},
-		{"too long", func(s *sample) { s.Note = "abcd" }, core.FieldError{Field: "note", Msg: "longer than 3 characters"}},
-		{"not a choice", func(s *sample) { s.Mode = "z" }, core.FieldError{Field: "mode", Msg: "want one of a, b"}},
-		{"control character", func(s *sample) { s.Name = "a\x00" }, core.FieldError{Field: "name", Msg: errControl.Error()}},
-		{"ID above BIGINT", func(s *sample) { s.Room = 1 << 63 }, core.FieldError{Field: "room", Msg: `"9223372036854775808": not an ID`}},
+		{"blank required string", func(s *sample) { s.Name = "" }, `name: must be set`},
+		{"too long", func(s *sample) { s.Note = "abcd" }, `note: must be at most 3 characters`},
+		{"not a choice", func(s *sample) { s.Mode = "z" }, `mode: must be one of a, b`},
+		{"control character", func(s *sample) { s.Name = "a\x00" }, "name: contains a control character other than newline or tab"},
+		{"ID above BIGINT", func(s *sample) { s.Room = 1 << 63 }, `room: must be an ID, not "9223372036854775808"`},
 	} {
 		_, _, err := Register(t.Context(), newRegistry(pool, snowflake.ID(i+1)), sampleSpec(), func() (sample, error) {
 			v := sampleDefault()
@@ -580,7 +600,7 @@ func TestSeedRefusesWhatDecodeRefuses(t *testing.T) {
 			return v, nil
 		})
 		var ve ValidationError
-		if !errors.As(err, &ve) || !slices.Equal(ve.Fields, []core.FieldError{tt.want}) {
+		if !errors.As(err, &ve) || len(ve.Fields) != 1 || ve.Fields[0].Error() != tt.want {
 			t.Errorf("%s: %v, want %v", tt.name, err, tt.want)
 		}
 	}
@@ -625,7 +645,7 @@ func TestWriteCanonical(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc, _ := storedRow(t, pool, guild)
-	if string(doc["name"]) != "\"\ufffd\"" || string(doc["wait"]) != `"1h0m0s"` || string(doc["rooms"]) != `["2", "1"]` ||
+	if string(doc["name"]) != "\"\ufffd\"" || string(doc["wait"]) != `"1h"` || string(doc["rooms"]) != `["2", "1"]` ||
 		live.Current().Name != "\ufffd" {
 		t.Errorf("stored %s %s %s", doc["name"], doc["wait"], doc["rooms"])
 	}
@@ -774,16 +794,16 @@ func TestRefusedInstallsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := g.Set(t.Context(), a, Patch{BaseVersion: 2, Values: values("count", "7")})
-	want := []core.FieldError{{Field: "count", Msg: "must not be negative"}}
-	if !errors.Is(err, ErrConflict) || d.Version != 3 || !slices.Equal(d.Problems, want) {
+	want := []core.FieldError{core.NewFieldError("count", core.MsgText, "must not be negative")}
+	if !errors.Is(err, ErrConflict) || d.Version != 3 || !sameProblems(d.Problems, want) {
 		t.Fatalf("conflict on an invalid row: %+v, %v", d, err)
 	}
-	if s := g.Snapshot(); live.Current().Count != 6 || !slices.Equal(s.Problems, want) || s.Version != 3 {
+	if s := g.Snapshot(); live.Current().Count != 6 || !sameProblems(s.Problems, want) || s.Version != 3 {
 		t.Errorf("after: live count %d, snapshot %+v", live.Current().Count, s)
 	}
 	s := g.Snapshot()
-	s.Problems[0].Msg = "changed"
-	if g.Snapshot().Problems[0].Msg != want[0].Msg {
+	s.Problems[0] = core.TextError("changed")
+	if g.Snapshot().Problems[0].Msg() != want[0].Msg() {
 		t.Error("Snapshot shares its problems")
 	}
 }

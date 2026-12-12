@@ -2,7 +2,6 @@ package core
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/disgoorg/snowflake/v2"
 )
@@ -27,22 +26,6 @@ func Fixed[T Settings](v T) Source[T] {
 type fixed[T Settings] struct{ v T }
 
 func (f fixed[T]) Current() T { return f.v }
-
-// FieldError is a Validate error about one setting, by its key in the settings group; a
-// cross-field rule names the field to change. Validate returns them by value (not pointer),
-// alone or joined with errors.Join.
-type FieldError struct {
-	Field string // the setting's key; "" for the group as a whole
-	Msg   string
-}
-
-// Error is the key and the message.
-func (e FieldError) Error() string {
-	if e.Field == "" {
-		return e.Msg
-	}
-	return e.Field + ": " + e.Msg
-}
 
 // Shared is the settings group several modules and services use. The guild ID is bootstrap
 // configuration, not a setting.
@@ -73,9 +56,9 @@ func CheckRoles(key string, ids []snowflake.ID) []error {
 	for _, id := range ids {
 		switch {
 		case id == 0:
-			errs = append(errs, FieldError{Field: key, Msg: "zero role ID"})
+			errs = append(errs, NewFieldError(key, MsgContainsZero))
 		case seen[id]:
-			errs = append(errs, FieldError{Field: key, Msg: fmt.Sprintf("%d listed twice", id)})
+			errs = append(errs, NewFieldError(key, MsgListedTwice, id))
 		}
 		seen[id] = true
 	}

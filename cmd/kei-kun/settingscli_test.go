@@ -149,7 +149,7 @@ func TestCLIShowSetResetHistory(t *testing.T) {
 	}
 
 	code, out, errOut = cli(t, get, "set", "--by", "42", "antispam", "shadow", "false", "duplicate_window", "60m")
-	want := "antispam saved: version 2\n  shadow = false\n  duplicate_window = 1h0m0s\n" + settingscli.RestartHint + "\n"
+	want := "antispam saved: version 2\n  shadow = false\n  duplicate_window = 1h\n" + settingscli.RestartHint + "\n"
 	if code != 0 || out != want || errOut != "" {
 		t.Fatalf("set = %d, %q, %q; want %q", code, out, errOut, want)
 	}
@@ -183,9 +183,9 @@ func TestCLIShowSetResetHistory(t *testing.T) {
 	code, out, _ = cli(t, get, "history", "antispam")
 	stamp := ` at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\n`
 	re := regexp.MustCompile(`^version 3, cli` + stamp +
-		`  honeypot_action: ban -> \(default\)\n  duplicate_window: 1h0m0s -> \(default\)\n` +
+		`  honeypot_action: ban -> \(default\)\n  duplicate_window: 1h -> \(default\)\n` +
 		`version 2, cli by 42` + stamp +
-		`  shadow: true -> false\n  duplicate_window: 30s -> 1h0m0s\n` +
+		`  shadow: true -> false\n  duplicate_window: 30s -> 1h\n` +
 		`version 1, seed` + stamp +
 		`(  \w+ = .*\n)+$`)
 	if code != 0 || !re.MatchString(out) || !strings.Contains(out, "  honeypot_channel = 40\n") {
@@ -220,7 +220,7 @@ func TestCLIRefused(t *testing.T) {
 		{
 			"one good value, one bad",
 			[]string{"set", "antispam", "shadow", "false", "duplicate_channels", "x"},
-			"kei-kun settings: refused, antispam unchanged:\n  duplicate_channels: want a whole number\n",
+			"kei-kun settings: refused, antispam unchanged:\n  duplicate_channels: must be a whole number\n",
 		},
 		{
 			"one good value, one invalid",
@@ -230,20 +230,20 @@ func TestCLIRefused(t *testing.T) {
 		{
 			"does not parse",
 			[]string{"set", "antispam", "shadow", "maybe", "alert_role", "x"},
-			"kei-kun settings: refused, antispam unchanged:\n  shadow: want true or false\n  alert_role: \"x\": not an ID\n",
+			"kei-kun settings: refused, antispam unchanged:\n  shadow: must be true or false\n  alert_role: must be an ID, not \"x\"\n",
 		},
 		{
 			"unknown key",
 			[]string{"set", "antispam", "shadw", "false"},
-			"kei-kun settings: refused, antispam unchanged:\n  unknown setting \"shadw\" (keys: shadow, exempt_roles, honeypot_channel, " +
+			"kei-kun settings: refused, antispam unchanged:\n  unknown setting \"shadw\" (keys: shadow, honeypot_channel, " +
 				"honeypot_action, honeypot_delete_messages, duplicate_channels, duplicate_window, duplicate_min_text_length, " +
-				"duplicate_timeout, alert_role)\n",
+				"duplicate_timeout, alert_role, exempt_roles)\n",
 		},
 		{
 			"does not validate",
 			[]string{"set", "antispam", "duplicate_channels", "1", "honeypot_action", "softban", "honeypot_delete_messages", "0s"},
-			"kei-kun settings: refused, antispam unchanged:\n  honeypot_delete_messages: must be above 0 with honeypot_action softban " +
-				"(a softban that deletes nothing is a kick)\n  duplicate_channels: must be at least 2\n",
+			"kei-kun settings: refused, antispam unchanged:\n  honeypot_delete_messages: must be above 0 when honeypot_action is softban\n" +
+				"  duplicate_channels: must be at least 2\n",
 		},
 		{
 			"reset unknown key",
@@ -315,7 +315,7 @@ func TestCLINotStored(t *testing.T) {
 	_, get := cliDB(t, nil)
 	code, out, _ := cli(t, get, "show", "modlog")
 	if code != 0 || !strings.HasPrefix(out, "modlog (Logging): not stored; defaults:\n") ||
-		!hasRow(out, "message_cache_ttl", "168h0m0s", "duration", "default") {
+		!hasRow(out, "message_cache_ttl", "1w", "duration", "default") {
 		t.Errorf("show = %d:\n%s", code, out)
 	}
 	notStored := "kei-kun settings: settings group modlog: not stored (bot not started yet)\n"
@@ -373,7 +373,7 @@ func TestCLIFixesInvalidGroup(t *testing.T) {
 	}
 	for _, want := range []string{
 		"\n  invalid: dependent modules down until fixed and restarted\n" +
-			"    honeypot_action: want one of ban, softban\n    duplicate_channels: must be at least 2\n",
+			"    honeypot_action: must be one of ban, softban\n    duplicate_channels: must be at least 2\n",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("show = %d, lacks %q:\n%s", code, want, out)
@@ -381,7 +381,7 @@ func TestCLIFixesInvalidGroup(t *testing.T) {
 	}
 
 	code, _, errOut := cli(t, get, "set", "antispam", "duplicate_channels", "2")
-	if code != 1 || errOut != "kei-kun settings: refused, antispam unchanged:\n  honeypot_action: want one of ban, softban\n" {
+	if code != 1 || errOut != "kei-kun settings: refused, antispam unchanged:\n  honeypot_action: must be one of ban, softban\n" {
 		t.Errorf("partial fix = %d, %q", code, errOut)
 	}
 	if code, out, errOut = cli(t, get, "set", "antispam", "duplicate_channels", "2", "honeypot_action", "softban"); code != 0 {

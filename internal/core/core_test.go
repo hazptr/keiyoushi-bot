@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,8 +127,8 @@ func TestSharedValidate(t *testing.T) {
 	}{
 		{name: "empty", s: core.Shared{}},
 		{name: "roles", s: core.Shared{StaffRoles: []snowflake.ID{1, 2}}},
-		{name: "zero role", s: core.Shared{StaffRoles: []snowflake.ID{0}}, want: "staff_roles: zero role ID"},
-		{name: "repeated role", s: core.Shared{StaffRoles: []snowflake.ID{1, 1}}, want: "staff_roles: 1 listed twice"},
+		{name: "zero role", s: core.Shared{StaffRoles: []snowflake.ID{0}}, want: "staff_roles: contains 0"},
+		{name: "repeated role", s: core.Shared{StaffRoles: []snowflake.ID{1, 1}}, want: "staff_roles: lists 1 twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -264,10 +263,10 @@ func TestCheckRoles(t *testing.T) {
 		got = append(got, fe)
 	}
 	want := []core.FieldError{
-		{Field: "exempt_roles", Msg: "zero role ID"},
-		{Field: "exempt_roles", Msg: "1 listed twice"},
+		core.NewFieldError("exempt_roles", core.MsgContainsZero),
+		core.NewFieldError("exempt_roles", core.MsgListedTwice, snowflake.ID(1)),
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("CheckRoles = %v, want %v", got, want)
 	}
 }
@@ -275,16 +274,87 @@ func TestCheckRoles(t *testing.T) {
 func TestFieldError(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		err  core.FieldError
-		want string
+		err       core.FieldError
+		want, msg string
 	}{
-		{core.FieldError{Field: "dup_window", Msg: "must be above 0"}, "dup_window: must be above 0"},
-		{core.FieldError{Msg: "group-level"}, "group-level"},
+		{core.NewFieldError("dup_window", core.MsgAboveZero), "dup_window: must be above 0", "must be above 0"},
+		{core.TextError("group-level"), "group-level", "group-level"},
+		{core.TextError("100% as it is"), "100% as it is", "100% as it is"},
+		{
+			core.NewFieldError("delete", core.MsgAboveZeroWhen, core.KeyRef("action"), core.ValueRef("action", "softban")),
+			"delete: must be above 0 when action is softban", "must be above 0 when action is softban",
+		},
+		{core.NewFieldError("mode", core.MsgNotChoice, core.ValueRef("mode", "a", "b")), "mode: must be one of a, b", "must be one of a, b"},
+		{core.NewFieldError("ids", core.MsgListNotID, core.Quoted(`x"y`)), `ids: contains "x\"y", not an ID`, `contains "x\"y", not an ID`},
+		{core.NewFieldError("span", core.MsgBetween, time.Duration(0), 7*core.Day), "span: must be between 0 and 1w", "must be between 0 and 1w"},
+		{core.NewFieldError("n", core.MsgAtLeast, 2), "n: must be at least 2", "must be at least 2"},
+		{core.NewFieldError("roles", core.MsgListedTwice, snowflake.ID(5)), "roles: lists 5 twice", "lists 5 twice"},
 	}
 	for _, tt := range tests {
 		if got := tt.err.Error(); got != tt.want {
 			t.Errorf("Error() = %q, want %q", got, tt.want)
 		}
+		if got := tt.err.Msg(); got != tt.msg {
+			t.Errorf("Msg() = %q, want %q", got, tt.msg)
+		}
+	}
+}
+
+// TestFieldErrorRender: an editor gives its own Ref rendering and catalog; an ID the catalog
+// lacks falls back to English.
+func TestFieldErrorRender(t *testing.T) {
+	t.Parallel()
+	fe := core.NewFieldError("delete", core.MsgAboveZeroWhen, core.KeyRef("action"), core.ValueRef("action", "softban"))
+	ref := func(r core.Ref) string {
+		if len(r.Values) == 0 {
+			return "<" + r.Key + ">"
+		}
+		return "[" + strings.Join(r.Values, "|") + "]"
+	}
+	if got, want := fe.Render(nil, ref), "must be above 0 when <action> is [softban]"; got != want {
+		t.Errorf("Render = %q, want %q", got, want)
+	}
+	// A catalog may reorder the arguments.
+	other := func(id core.MsgID) string {
+		if id == core.MsgAboveZeroWhen {
+			return "if %[1]s = %[2]s: above 0"
+		}
+		return ""
+	}
+	if got, want := fe.Render(other, ref), "if <action> = [softban]: above 0"; got != want {
+		t.Errorf("Render = %q, want %q", got, want)
+	}
+	if got, want := core.NewFieldError("x", core.MsgAboveZero).Render(other, ref), "must be above 0"; got != want {
+		t.Errorf("Render = %q, want %q", got, want)
+	}
+}
+
+// TestEnglishCatalog: every message is terse text to follow a setting's name, with only %s
+// verbs (an editor fills them with rendered args).
+func TestEnglishCatalog(t *testing.T) {
+	t.Parallel()
+	for id, text := range core.EnglishCatalog() {
+		stripped := strings.ReplaceAll(text, "%s", "")
+		if text == "" || strings.Contains(stripped, "%") || strings.HasSuffix(text, ".") ||
+			strings.ToLower(text[:1]) != text[:1] {
+			t.Errorf("%s: %q", id, text)
+		}
+		if core.English(id) != text {
+			t.Errorf("English(%s) = %q", id, core.English(id))
+		}
+	}
+	for _, id := range []core.MsgID{
+		core.MsgText, core.MsgUnset, core.MsgNotBool, core.MsgNotInt, core.MsgNotDuration, core.MsgNotString,
+		core.MsgNotIDOrNull, core.MsgNotIDList, core.MsgBlank, core.MsgPadded, core.MsgControl, core.MsgTooLong,
+		core.MsgNotChoice, core.MsgNotID, core.MsgListNotID, core.MsgContainsZero, core.MsgListedTwice,
+		core.MsgAboveZero, core.MsgAtLeast, core.MsgBetween, core.MsgAboveZeroWhen,
+	} {
+		if core.English(id) == "" {
+			t.Errorf("%s: no English text", id)
+		}
+	}
+	if core.English("nope") != "" {
+		t.Error("English of an unknown ID isn't empty")
 	}
 }
 

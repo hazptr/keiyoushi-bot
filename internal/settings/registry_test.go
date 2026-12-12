@@ -145,7 +145,7 @@ func TestDiffers(t *testing.T) {
 
 func TestValidationError(t *testing.T) {
 	t.Parallel()
-	err := error(ValidationError{Fields: []core.FieldError{{Field: "count", Msg: "bad"}, {Msg: "group"}}})
+	err := error(ValidationError{Fields: []core.FieldError{core.NewFieldError("count", core.MsgText, "bad"), core.NewFieldError("", core.MsgText, "group")}})
 	if got, want := err.Error(), "invalid settings: count: bad; group"; got != want {
 		t.Errorf("Error = %q, want %q", got, want)
 	}
@@ -157,9 +157,9 @@ func TestValidationError(t *testing.T) {
 
 func TestUnavailable(t *testing.T) {
 	t.Parallel()
-	problems := []core.FieldError{{Field: "count", Msg: "must not be negative"}, {Msg: "plain"}}
+	problems := []core.FieldError{core.NewFieldError("count", core.MsgText, "must not be negative"), core.NewFieldError("", core.MsgText, "plain")}
 	m := Unavailable("sample", problems)
-	problems[0].Msg = "changed"
+	problems[0] = core.TextError("changed")
 	if m.Name() != "sample" {
 		t.Errorf("Name = %q", m.Name())
 	}

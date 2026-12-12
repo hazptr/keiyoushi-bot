@@ -32,7 +32,7 @@ func (u unavailable) Health(context.Context) core.Health {
 		if name == "" {
 			name = "settings"
 		}
-		fields[i] = core.Field{Name: name, Value: p.Msg}
+		fields[i] = core.Field{Name: name, Value: p.Msg()}
 	}
 	return core.Health{
 		State:  core.StateDown,

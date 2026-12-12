@@ -281,7 +281,7 @@ func TestInvalidVariablesOnceStored(t *testing.T) {
 	one := base()
 	one["DUPLICATE_WINDOW"] = "soon"
 	if _, err := loadSettings(t.Context(), settings.NewRegistry(pool, testGuild, slog.New(logs)), env(one), slog.New(logs)); err == nil ||
-		err.Error() != `seed settings group antispam: DUPLICATE_WINDOW: time: invalid duration "soon"` {
+		err.Error() != `seed settings group antispam: DUPLICATE_WINDOW: invalid duration "soon"` {
 		t.Fatalf("first start with one invalid variable: %v", err)
 	}
 	if n := countRows(t, pool); n != 0 {
@@ -420,9 +420,9 @@ func TestInvalidStoredGroup(t *testing.T) {
 
 func TestQualify(t *testing.T) {
 	t.Parallel()
-	got := qualify("shared", []core.FieldError{{Field: "staff_roles", Msg: "a"}, {Msg: "b"}})
-	want := []core.FieldError{{Field: "shared.staff_roles", Msg: "a"}, {Field: "shared", Msg: "b"}}
-	if !slices.Equal(got, want) {
+	got := qualify("shared", []core.FieldError{core.NewFieldError("staff_roles", core.MsgText, "a"), core.NewFieldError("", core.MsgText, "b")})
+	want := []core.FieldError{core.NewFieldError("shared.staff_roles", core.MsgText, "a"), core.NewFieldError("shared", core.MsgText, "b")}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("qualify = %+v, want %+v", got, want)
 	}
 }
@@ -432,13 +432,13 @@ func TestQualify(t *testing.T) {
 func TestBuildHostSharedDown(t *testing.T) {
 	t.Parallel()
 	set := defaultSettings()
-	set.shared = group[core.Shared]{problems: []core.FieldError{{Field: "shared.staff_roles", Msg: "1 listed twice"}}}
+	set.shared = group[core.Shared]{problems: []core.FieldError{core.NewFieldError("shared.staff_roles", core.MsgText, "lists 1 twice")}}
 	rows, names := health(t, set, nil)
 	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
 		t.Errorf("health rows = %v, want %v", names, want)
 	}
 	for _, m := range []string{"modlog", "antispam"} {
-		if h := rows[m]; h.State != core.StateDown || h.Detail != "invalid settings: shared.staff_roles: 1 listed twice" {
+		if h := rows[m]; h.State != core.StateDown || h.Detail != "invalid settings: shared.staff_roles: lists 1 twice" {
 			t.Errorf("%s health = %+v", m, h)
 		}
 	}
