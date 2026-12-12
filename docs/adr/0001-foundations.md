@@ -39,3 +39,9 @@ replaces.
 - Every acting feature must implement the shadow branch and document it.
 - Snowflakes cross the `uint64`/`int64` boundary only inside the store, through one pair of conversion
   functions (`id64` and `fromDB`).
+
+## Amendment (2026-12-12): dashboard stack
+
+The dashboard is a React + TypeScript single-page app served by the bot from a directory in the image,
+with a Go JSON API, not Go templates with htmx ([ADR 0006](0006-dashboard-web-foundation.md)). The bot
+stays one Go binary and one deployable; the web build chain lives in `web/` and in the image build only.

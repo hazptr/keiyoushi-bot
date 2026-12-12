@@ -1,6 +1,6 @@
 # 0006. Dashboard web foundation: Go JSON API and a React SPA
 
-- Status: Proposed
+- Status: Accepted (2026-12-12)
 - Date: 2026-12-12
 - Deciders: the maintainer
 
