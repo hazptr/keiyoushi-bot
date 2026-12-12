@@ -11,7 +11,7 @@ This slice has:
 - **Logging** ([docs/logging.md](docs/logging.md)). Message edits, deletes and bulk deletes (from its own Postgres message cache, kept 7 days),
   joins and leaves, nickname, role and server avatar changes, and bans, unbans, kicks and timeouts read
   from the audit log, which shows the moderator and reason.
-- **Shadow mode** (`SHADOW_MODE=true`, the default). Anti-spam posts `[shadow] would ...` alerts and takes
+- **Shadow mode** (anti-spam's `shadow` setting, on by default). Anti-spam posts `[shadow] would ...` alerts and takes
   no action. Run it this way next to the old bots first.
 - `/status` shows the uptime, gateway latency and a line per module (anti-spam's mode, the cached
   message count, queued log posts and failed messages, events handled and failed), only to the member who runs
@@ -53,6 +53,12 @@ Copy `.env.example` to `.env` and fill it in. You need at least `DISCORD_TOKEN`,
 `HONEYPOT_CHANNEL_ID` for the features to do anything. To get IDs, turn on Developer Mode in Discord and
 right-click → Copy ID. Every variable, its default and its limits: [docs/configuration.md](docs/configuration.md).
 
+The settings (staff roles, log channels, anti-spam and logging) live in the database. Their variables
+in `.env` only seed it on the first start; after that the stored values win, a variable that differs is
+ignored with a warning in the log, and settings are changed on the dashboard or with
+`docker compose exec kei-kun /kei-kun settings set <group> <key> <value>` (then restart). Get them right
+in `.env` before the first start.
+
 ## Running
 
 ```sh
@@ -72,7 +78,9 @@ answers ([docs/architecture.md](docs/architecture.md#health-check)). Don't hang 
 (such as autoheal) on it: a Discord outage makes the bot unhealthy, a restart doesn't fix it, and every
 restart re-registers the slash commands.
 
-Going live: set `SHADOW_MODE=false` in `.env`, then run `docker compose up -d`.
+Going live: turn anti-spam's shadow mode off on the dashboard's Anti-spam page, or with
+`docker compose exec kei-kun /kei-kun settings set antispam shadow false` and `docker compose restart kei-kun`.
+(`SHADOW_MODE=false` in `.env` only applies to a first start.)
 
 ## Backups
 
@@ -120,7 +128,7 @@ start the new version and restore the dump into it as above.
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): process, packages, event flow, database, adding a feature
-- [docs/configuration.md](docs/configuration.md): every environment variable
+- [docs/configuration.md](docs/configuration.md): every environment variable, and which only seed the settings
 - [docs/antispam.md](docs/antispam.md) and [docs/logging.md](docs/logging.md): what slice 1 does, exactly
 - [docs/development.md](docs/development.md): setup, make targets, testing, hooks, commits
 - [docs/code-standard.md](docs/code-standard.md): the code standard every change meets

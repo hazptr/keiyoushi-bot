@@ -787,3 +787,19 @@ func TestRefusedInstallsCurrent(t *testing.T) {
 		t.Error("Snapshot shares its problems")
 	}
 }
+
+func TestStored(t *testing.T) {
+	t.Parallel()
+	pool := testdb.Pool(t)
+	r := newRegistry(pool, guild)
+	if ok, err := r.Stored(t.Context(), "sample"); err != nil || ok {
+		t.Fatalf("before seeding: %v, %v", ok, err)
+	}
+	registerSample(t, r, nil)
+	if ok, err := newRegistry(pool, guild).Stored(t.Context(), "sample"); err != nil || !ok {
+		t.Errorf("after seeding: %v, %v", ok, err)
+	}
+	if ok, err := newRegistry(pool, guild+1).Stored(t.Context(), "sample"); err != nil || ok {
+		t.Errorf("another guild: %v, %v", ok, err)
+	}
+}

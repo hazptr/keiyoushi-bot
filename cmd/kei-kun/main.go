@@ -1,6 +1,6 @@
-// Command kei-kun runs the keiyoushi Discord bot: it reads the configuration, builds the
-// modules and runs them on the host (ADR 0003). `kei-kun healthcheck` probes a running bot
-// instead (the container's healthcheck).
+// Command kei-kun runs the keiyoushi Discord bot: it reads the process configuration, loads the
+// settings from the database (ADR 0004), builds the modules and runs them on the host (ADR
+// 0003). `kei-kun healthcheck` probes a running bot instead (the container's healthcheck).
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
 	"github.com/hazptr/kei-kun/internal/modlog"
+	"github.com/hazptr/kei-kun/internal/settings"
 	"github.com/hazptr/kei-kun/internal/status"
 )
 
@@ -99,8 +101,7 @@ func run() error {
 	log := newLogger(cfg)
 	slog.SetDefault(log)
 	log.Info("starting", slog.String("version", version), slog.String("disgo", disgo.Version),
-		slog.Bool("shadow", cfg.Antispam.Shadow), slog.Uint64("guild", uint64(cfg.GuildID)),
-		slog.String("log_channels", cfg.Shared.Logs.String()))
+		slog.Uint64("guild", uint64(cfg.GuildID)))
 	// A report left by the previous run must not count while this one starts. Failing that only
 	// costs the probe (the job can't write there either, so it reads stale); the bot runs on.
 	if clearErr := healthcheck.Clear(cfg.HealthFile); clearErr != nil {
@@ -120,12 +121,16 @@ func run() error {
 	if migErr := db.Migrate(ctx, pool, log); migErr != nil {
 		return migErr
 	}
+	set, err := loadSettings(ctx, settings.NewRegistry(pool, cfg.GuildID, log), os.Getenv, log)
+	if err != nil {
+		return err
+	}
 
 	client, err := newClient(cfg, log)
 	if err != nil {
 		return err
 	}
-	h, posts, err := buildHost(cfg, pool, client, client.Gateway, log)
+	h, posts, err := buildHost(cfg, set, pool, client, client.Gateway, log)
 	if err != nil {
 		return err
 	}
@@ -169,22 +174,37 @@ type gatewayState interface {
 }
 
 // buildHost builds the services and modules and registers them on a host, which run then adds
-// as the client's only event listener.
-func buildHost(cfg Config, pool *pgxpool.Pool, client *bot.Client, gw gatewayState, log *slog.Logger,
+// as the client's only event listener. A module whose settings (its own group or shared) are
+// invalid in the database isn't built: settings.Unavailable stands in for it, Down with the
+// problems, and it is left out of the chain.
+func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Client, gw gatewayState,
+	log *slog.Logger,
 ) (*host.Host, *logpost.Poster, error) {
-	shared := core.Fixed(cfg.Shared)
 	posts := logpost.New(client.Rest, time.Now, log)
-	ml := modlog.New(core.Fixed(cfg.Modlog), shared, pool, posts, client.Caches, client.Rest, client, time.Now, log)
-	as := antispam.New(core.Fixed(cfg.Antispam), shared, pool, cases.NewService(), client.Rest, client.Caches, client,
-		posts, time.Now, log)
+	mods := []core.Module{posts}
+	var chain []core.Trigger
+	if p := slices.Concat(set.shared.problems, set.modlog.problems); len(p) > 0 {
+		mods = append(mods, settings.Unavailable("modlog", p))
+	} else {
+		mods = append(mods, modlog.New(set.modlog.src, set.shared.src, pool, posts, client.Caches, client.Rest, client,
+			time.Now, log))
+	}
+	if p := slices.Concat(set.shared.problems, set.antispam.problems); len(p) > 0 {
+		mods = append(mods, settings.Unavailable("antispam", p))
+	} else {
+		as := antispam.New(set.antispam.src, set.shared.src, pool, cases.NewService(), client.Rest, client.Caches,
+			client, posts, time.Now, log)
+		mods = append(mods, as)
+		chain = append(chain, as)
+	}
 
 	h := host.New(host.Config{GuildID: cfg.GuildID, Intents: intents}, log)
 	st := status.New(version, time.Now(), h, gw)
 	hc := healthcheck.New(cfg.HealthFile, h, gw, time.Now, log)
-	if err := h.Register(posts, ml, as, st, hc); err != nil {
+	if err := h.Register(append(mods, st, hc)...); err != nil {
 		return nil, nil, fmt.Errorf("register modules: %w", err)
 	}
-	if err := h.Chain(as); err != nil {
+	if err := h.Chain(chain...); err != nil {
 		return nil, nil, fmt.Errorf("chain: %w", err)
 	}
 	return h, posts, nil

@@ -20,7 +20,8 @@ autovacuum; "not counted yet" on a fresh table) and is Down when the cache can't
 | Member updates | `LOG_CHANNEL_MEMBER_UPDATES` | nickname, role and server avatar changes |
 | Mod | `LOG_CHANNEL_MOD` | bans, unbans, kicks, timeouts, timeout removals (and [anti-spam](antispam.md) alerts) |
 
-An empty variable falls back to `LOG_CHANNEL_ID`; a category with neither is off.
+An empty variable falls back to `LOG_CHANNEL_ID`; a category with neither is off. The variables seed
+the `shared` group's `log_*` settings on the first start; after that the database holds them.
 
 ## Message cache
 
@@ -133,7 +134,8 @@ the other channels.
 ## Configuration
 
 `LOG_CHANNEL_ID`, `LOG_CHANNEL_MESSAGES`, `LOG_CHANNEL_MEMBERS`, `LOG_CHANNEL_MEMBER_UPDATES`,
-`LOG_CHANNEL_MOD`, `LOG_IGNORED_CHANNEL_IDS`, `MESSAGE_CACHE_TTL`. See [configuration.md](configuration.md).
+`LOG_CHANNEL_MOD`, `LOG_IGNORED_CHANNEL_IDS`, `MESSAGE_CACHE_TTL`: seeds of the `shared` and `modlog`
+settings groups, read on the first start only. See [configuration.md](configuration.md).
 
 ## Required permissions and intents
 

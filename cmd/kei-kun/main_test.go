@@ -23,6 +23,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/discordtest"
 	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
+	"github.com/hazptr/kei-kun/internal/settings"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
@@ -121,7 +122,8 @@ func TestBuildHost(t *testing.T) {
 	}
 	logs := &errorCounter{}
 	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
-	h, posts, err := buildHost(cfg, testdb.Pool(t), discordtest.Client(&discordtest.Rest{}), readyGateway{}, slog.New(logs))
+	h, posts, err := buildHost(cfg, defaultSettings(), testdb.Pool(t), discordtest.Client(&discordtest.Rest{}),
+		readyGateway{}, slog.New(logs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +154,8 @@ func TestBuildHost(t *testing.T) {
 }
 
 // TestModulesThroughHost drives the real modlog and antispam modules through the host main
-// builds, with real shards and the logpost job: a honeypot message bans and alerts, and a
-// deleted message is logged with its cached text.
+// builds, with settings seeded from the environment and real shards and the logpost job: a
+// honeypot message bans and alerts, and a deleted message is logged with its cached text.
 func TestModulesThroughHost(t *testing.T) {
 	t.Parallel()
 	const (
@@ -176,7 +178,12 @@ func TestModulesThroughHost(t *testing.T) {
 	c := discordtest.Client(r)
 	logs := &errorCounter{}
 	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
-	h, posts, err := buildHost(cfg, testdb.Pool(t), c, readyGateway{}, slog.New(logs))
+	pool := testdb.Pool(t)
+	set, err := loadSettings(t.Context(), settings.NewRegistry(pool, cfg.GuildID, slog.New(logs)), env(m), slog.New(logs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, posts, err := buildHost(cfg, set, pool, c, readyGateway{}, slog.New(logs))
 	if err != nil {
 		t.Fatal(err)
 	}

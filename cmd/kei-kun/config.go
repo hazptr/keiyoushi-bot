@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,14 +12,10 @@ import (
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
-
-	"github.com/hazptr/kei-kun/internal/antispam"
-	"github.com/hazptr/kei-kun/internal/core"
-	"github.com/hazptr/kei-kun/internal/modlog"
 )
 
-// Config is everything read from the environment (see .env.example): the bootstrap values the
-// process needs, then the settings, each group validated by its owner.
+// Config is the process configuration, read from the environment at every start (see
+// .env.example). The settings groups live in the database (ADR 0004).
 type Config struct {
 	Token       string
 	GuildID     snowflake.ID
@@ -27,10 +24,6 @@ type Config struct {
 	LogFormat   string
 	// HealthFile is where the bot writes the report `kei-kun healthcheck` reads.
 	HealthFile string
-
-	Shared   core.Shared
-	Antispam antispam.Settings
-	Modlog   modlog.Settings
 }
 
 type envReader struct {
@@ -53,12 +46,27 @@ func (r *envReader) required(key string) string {
 	return v
 }
 
+// parseID parses one ID: a decimal snowflake from 1 to math.MaxInt64 (the database's BIGINT).
+// 0 is refused rather than read as unset, so an ID variable that is set always counts.
+func parseID(s string) (snowflake.ID, error) {
+	id, err := snowflake.Parse(s)
+	switch {
+	case err != nil:
+		return 0, fmt.Errorf("not an ID: %w", err)
+	case id == 0:
+		return 0, errors.New("0 is not an ID; leave the variable empty for none")
+	case uint64(id) > math.MaxInt64:
+		return 0, fmt.Errorf("%s is above the largest ID (%d)", s, int64(math.MaxInt64))
+	}
+	return id, nil
+}
+
 func (r *envReader) id(key string) snowflake.ID {
 	v := r.str(key, "")
 	if v == "" {
 		return 0
 	}
-	id, err := snowflake.Parse(v)
+	id, err := parseID(v)
 	if err != nil {
 		r.errs = append(r.errs, fmt.Errorf("%s: %w", key, err))
 	}
@@ -68,7 +76,7 @@ func (r *envReader) id(key string) snowflake.ID {
 func (r *envReader) ids(key string) []snowflake.ID {
 	var out []snowflake.ID
 	for _, f := range strings.FieldsFunc(r.str(key, ""), func(c rune) bool { return c == ',' || c == ' ' }) {
-		id, err := snowflake.Parse(f)
+		id, err := parseID(f)
 		if err != nil {
 			r.errs = append(r.errs, fmt.Errorf("%s: %w", key, err))
 			continue
@@ -118,7 +126,8 @@ func (r *envReader) duration(key string, def time.Duration) time.Duration {
 	return d
 }
 
-// LoadConfig reads the configuration through get (os.Getenv in production).
+// LoadConfig reads the process configuration through get (os.Getenv in production). The
+// settings groups are read from the database; their variables only seed it (seed.go).
 func LoadConfig(get func(string) string) (Config, error) {
 	r := &envReader{get: get}
 	c := Config{
@@ -127,73 +136,19 @@ func LoadConfig(get func(string) string) (Config, error) {
 		DatabaseURL: r.required("DATABASE_URL"),
 		LogFormat:   r.str("LOG_FORMAT", "json"),
 		HealthFile:  r.healthFile(),
-
-		Shared: core.Shared{StaffRoles: r.ids("STAFF_ROLE_IDS")},
-		Antispam: antispam.Settings{
-			// Default on: a missing flag must not let a fresh deployment start banning.
-			Shadow:             r.boolean("SHADOW_MODE", true),
-			HoneypotChannel:    r.id("HONEYPOT_CHANNEL_ID"),
-			HoneypotDeleteSpan: r.duration("HONEYPOT_DELETE_MESSAGES", time.Hour),
-			Dup: antispam.DupConfig{
-				Channels: r.integer("DUPLICATE_CHANNELS", 3),
-				Window:   r.duration("DUPLICATE_WINDOW", 30*time.Second),
-			},
-			DupMinTextLen: r.integer("DUPLICATE_MIN_TEXT_LENGTH", 10),
-			DupTimeout:    r.duration("DUPLICATE_TIMEOUT", time.Hour),
-			AlertRoleID:   r.id("ANTISPAM_ALERT_ROLE_ID"),
-		},
-		Modlog: modlog.Settings{
-			IgnoredChannels: r.ids("LOG_IGNORED_CHANNEL_IDS"),
-			CacheTTL:        r.duration("MESSAGE_CACHE_TTL", 7*24*time.Hour),
-		},
 	}
-	switch raw := r.str("GUILD_ID", ""); {
-	case raw == "":
+	// id refuses 0 (it names no guild: every event would be dropped as another guild's) and IDs
+	// above the database's range.
+	if r.str("GUILD_ID", "") == "" {
 		r.errs = append(r.errs, errors.New("GUILD_ID is required"))
-	case strings.Trim(raw, "0") == "":
-		// 0 parses, but names no guild: every event would be dropped as another guild's.
-		r.errs = append(r.errs, errors.New("GUILD_ID: 0 is not a guild"))
 	}
-	fallback := r.id("LOG_CHANNEL_ID")
-	pick := func(key string) snowflake.ID {
-		if id := r.id(key); id != 0 {
-			return id
-		}
-		return fallback
-	}
-	c.Shared.Logs = core.LogChannels{
-		Messages:      pick("LOG_CHANNEL_MESSAGES"),
-		Members:       pick("LOG_CHANNEL_MEMBERS"),
-		MemberUpdates: pick("LOG_CHANNEL_MEMBER_UPDATES"),
-		Mod:           pick("LOG_CHANNEL_MOD"),
-	}
-
-	act, err := antispam.ParseHoneypotAction(r.str("HONEYPOT_ACTION", "ban"))
-	if err != nil {
-		r.errs = append(r.errs, fmt.Errorf("HONEYPOT_ACTION: %w", err))
-	}
-	c.Antispam.HoneypotAction = act
 	if err := c.LogLevel.UnmarshalText([]byte(r.str("LOG_LEVEL", "info"))); err != nil {
 		r.errs = append(r.errs, fmt.Errorf("LOG_LEVEL: %w", err))
 	}
 	if c.LogFormat != "json" && c.LogFormat != "text" {
 		r.errs = append(r.errs, fmt.Errorf("LOG_FORMAT %q: want json or text", c.LogFormat))
 	}
-	r.validate(c.Shared, c.Antispam, c.Modlog)
 	return c, errors.Join(r.errs...)
-}
-
-// validate runs each settings group's own validation, keeping every error on its own.
-func (r *envReader) validate(groups ...core.Settings) {
-	for _, g := range groups {
-		err := g.Validate()
-		var joined interface{ Unwrap() []error }
-		if errors.As(err, &joined) {
-			r.errs = append(r.errs, joined.Unwrap()...)
-		} else if err != nil {
-			r.errs = append(r.errs, err)
-		}
-	}
 }
 
 // healthFile is HEALTH_FILE, by default in the temporary directory; an absolute path, so the

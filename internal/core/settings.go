@@ -60,11 +60,6 @@ type LogChannels struct {
 	Mod           snowflake.ID // bans, unbans, kicks, timeouts, cases and anti-spam alerts
 }
 
-// String describes the channels for the startup log.
-func (c LogChannels) String() string {
-	return fmt.Sprintf("messages=%d members=%d member_updates=%d mod=%d", c.Messages, c.Members, c.MemberUpdates, c.Mod)
-}
-
 // Validate reports zero or repeated staff roles.
 func (s Shared) Validate() error {
 	seen := make(map[snowflake.ID]bool, len(s.StaffRoles))

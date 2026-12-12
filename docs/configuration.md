@@ -1,45 +1,66 @@
 # Configuration
 
-The bot reads its configuration from environment variables once, at start (`cmd/kei-kun/config.go`).
-With compose, they come from `.env` (copy `.env.example`). A change takes effect on the next start
-(`docker compose up -d`).
+The bot reads two kinds of configuration ([ADR 0004](adr/0004-settings-in-database.md)):
+
+- **Process configuration** (*Setting* `bootstrap` below, and the required variables): token, guild,
+  database, process logging, health file. Read from environment variables at every start
+  (`cmd/kei-kun/config.go`); a change takes effect on the next start (`docker compose up -d`).
+- **Settings** (every variable with a group and key in the *Setting* column): staff roles, log
+  channels, anti-spam's and logging's settings. They live in the database, one group per document,
+  and the dashboard and the admin CLI edit them there. Their variables only **seed** a group on its
+  first start (`cmd/kei-kun/seed.go`): a group with no stored row is written from them, an unset
+  variable taking the default. From then on the stored value wins and the variable is ignored.
+
+With compose, the variables come from `.env` (copy `.env.example`).
 
 ## Value formats
 
 - Every value is trimmed of surrounding whitespace. An empty value is the same as an unset one and
   takes the default.
-- **IDs** are Discord snowflakes (Developer Mode, right-click → Copy ID). A value that isn't a number is a
-  start-up error.
+- **IDs** are Discord snowflakes (Developer Mode, right-click → Copy ID). A value that isn't a number is an
+  error.
 - **ID lists** are separated by commas, spaces or both: `1, 2 3`.
 - **Booleans** accept what Go's `strconv.ParseBool` accepts: `1 t T TRUE true True` and `0 f F FALSE false False`.
 - **Durations** use Go's syntax: `30s`, `90m`, `1h30m`, `168h`. There is no `d` unit; a week is `168h`.
 
-Every invalid value is reported at once and the bot exits with status 1 before connecting to anything.
-
-`cmd/kei-kun/config.go` reads the variables. The bootstrap values (token, guild, database, process
-logging, health file) are checked there; the rest are settings groups, each checked by its owner: the shared group
-(staff roles and log channels, `core.Shared`), anti-spam's (`antispam.Settings`) and logging's
-(`modlog.Settings`). A value that parses but breaks a group's rule is reported by the setting's
-key, not the variable: the *Setting* column below gives each variable's group and key
-([ADR 0004](adr/0004-settings-in-database.md); the settings move to the database there).
+Invalid process values are reported all at once, and the bot exits with status 1 before connecting
+to anything. Settings variables are read once the database is reached, and each group
+is checked by its owner (the shared group, `core.Shared`: staff roles and log channels; anti-spam's,
+`antispam.Settings`; logging's, `modlog.Settings`): a value that doesn't parse is reported by its
+variable, one that parses but breaks a group's rule by the setting's key. An ID must be from 1 to
+9223372036854775807; leave the variable empty for none. On a group's first start an invalid
+variable stops the bot before anything is stored (status 1, every invalid value of every group
+listed); once the group is stored, its variables are ignored with a warning instead (`invalid
+settings variables ignored`). That warning replaces the group's differing-value warnings below: while
+one of a group's variables is invalid, none of its variables are compared with the stored values.
 
 ## Settings in the database
 
-[ADR 0004](adr/0004-settings-in-database.md) moves the settings groups (everything below with a
-*Setting* other than `bootstrap`) into Postgres, where the dashboard and the admin CLI edit them. The
-store is in place (`internal/settings`); until `main` is switched over, the bot still reads the
-variables above at every start. Once it is:
-
-- Each group is one JSON document per guild in `guild_settings`, with a version. On the first start
-  a group with no row is seeded from these variables (unset ones take their defaults); from then on
-  the stored value wins and a variable that differs from it is ignored with a warning. A key that
-  isn't stored takes its default.
+- Each group (`shared`, `antispam`, `modlog`) is one JSON document per guild in `guild_settings`, with
+  a version. A key that isn't stored takes its default.
 - Every version is kept in `guild_settings_audit`: who changed it (a staff member, or none for the
-  seed and the CLI), how (`seed`, `cli`, `dashboard`), when, and the document written.
-- A stored group that doesn't decode or validate stops only its module (shown as down, with the
-  problems); the rest of the bot runs and the group can be fixed in place.
-- Development databases created before the store need recreating (`docker compose down -v`): the
-  migration was edited in place before the first deployment.
+  seed and the CLI), how (`seed`, `cli`, `dashboard`), when, and the document written. The first
+  start's seed is version 1.
+- **A variable that differs from the stored value** is logged at every start as a warning and
+  ignored: `settings variable differs from the stored value and is ignored`, with the `variable`,
+  its `group` and `key`, and a `fix`: change it on the dashboard's page for the group, or with
+  `kei-kun settings set <group> <key> <value>`. Only variables that are set are compared; an unset
+  one never warns, whatever is stored. To make the warning go away, change the setting where it lives
+  and then remove the variable from `.env` (or set it to the stored value). `LOG_CHANNEL_ID` warns
+  for each `log_*` key it seeds that now differs; once any does, replace it with the per-category
+  variables (or remove it) to silence the warning.
+- **A stored group that doesn't decode or validate** stops only the modules using it: its own module,
+  or for `shared` both `modlog` and `antispam`. Such a module is shown as down in `/status` and the
+  container's health check, with each problem named by group and key (`shared.staff_roles`), and
+  logged as an error at start (`stored settings invalid; their modules stay down until fixed and
+  restarted`). The rest of the bot runs; the group can be fixed in place and the module starts on
+  the next restart.
+- Each start logs one `settings loaded` record per group: its `version`, whether it was `seeded` now,
+  whether it is `valid`, and for anti-spam its `shadow` mode.
+- The admin CLI and the dashboard are later D0/D2 work. Until they land, a development database
+  can be recreated (`docker compose down -v`) to seed again from `.env`; that also recreates
+  development databases made before the store (its migration was edited in place before the first
+  deployment).
 
 ## Required
 
@@ -72,7 +93,7 @@ neither is not logged. See [logging.md](logging.md).
 
 | Variable | Setting | Default | Description |
 |---|---|---|---|
-| `LOG_CHANNEL_ID` | seeds the four below | none | Fallback for every category below. |
+| `LOG_CHANNEL_ID` | seeds the four below | none | Fallback for every category below, when seeding. |
 | `LOG_CHANNEL_MESSAGES` | `shared` `log_messages` | `LOG_CHANNEL_ID` | Message edits, deletes and bulk deletes. |
 | `LOG_CHANNEL_MEMBERS` | `shared` `log_members` | `LOG_CHANNEL_ID` | Joins and leaves. |
 | `LOG_CHANNEL_MEMBER_UPDATES` | `shared` `log_member_updates` | `LOG_CHANNEL_ID` | Nickname, role and server avatar changes. |

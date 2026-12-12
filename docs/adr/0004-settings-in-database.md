@@ -483,3 +483,18 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   another's gets `Differs` too. **`Group.History`** reads the audit table,
   newest first, each version with the document it replaced. A `Set` waiting for the group's mutex
   gives up when its context ends.
+- 2026-12-12, `d0-wiring`: **Problems are named `group.key`** in `main` before they reach
+  `settings.Unavailable` (`shared.staff_roles`; a group-level one is the group's name), since keys
+  repeat across groups and a module down for `shared` and its own group lists both. **Seeds check
+  their own values**: a seed function reports what doesn't parse (by variable) and its group's
+  `Validate` (by key) together, so on a stored group any invalid variable, not only an unparsable
+  one, is the non-fatal `SeedErr` warning. **A failed first start stores nothing**: `main` runs
+  every seed before registering any group and asks `Registry.Stored(ctx, name)` (new: does the
+  row exist) for each failing one; seed errors of groups without a row are all reported and the
+  start exits before any `Register`. Env IDs are 1 to `math.MaxInt64` (0 and larger IDs are parse
+  errors), so a seed can't produce what only the decoder refuses. **One settings list**:
+  `cmd/kei-kun`'s `settingsList` holds each group's spec, seed (nil for later groups) and the
+  `botSettings` field it fills; `loadSettings` registers from it and the CLI will describe from
+  it, so a new module's group is one entry there. The differing-value warning is one log record
+  per key with static text and `variable`, `group`, `key`, `fix` attributes; each group's load
+  ends with one `settings loaded` info record (version, seeded, valid, shadow if it has one).

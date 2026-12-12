@@ -220,7 +220,7 @@ func (m *Module) OnMessage(ctx context.Context, msg *core.Message) (core.Verdict
 Wiring in `cmd/kei-kun`, and a test of the step:
 
 ```go
-p := ping.New(client.Rest, core.Fixed(cfg.Ping), log)
+p := ping.New(client.Rest, set.ping.src, log) // the group's live value (Writing settings)
 err := h.Register(p) // and h.Chain(antispam, p, …)
 
 func TestOnMessage(t *testing.T) {
@@ -267,13 +267,13 @@ module:
 6. Rebuild derived state by comparing what it came from, never at construction (anti-spam keeps the
    `DupConfig` its `Detector` was built from).
 7. Tests pass `core.Fixed(...)`.
-8. `main`: `live, rep, err := settings.Register(ctx, reg, mod.SettingsSpec(), nil)` (no env seed); a nil
-   live value registers `settings.Unavailable(name, rep.Problems)` instead of the module.
-9. Add the spec to `main`'s list (the CLI reuses it); the dashboard page needs no further code.
+8. `main`: a field in `botSettings`; in `buildHost`, a group with problems registers
+   `settings.Unavailable(name, problems)` instead of the module (with `shared`'s problems too if it
+   takes `core.Source[core.Shared]`).
+9. One entry in `main`'s `settingsList` (`cmd/kei-kun/settings.go`): the spec, a nil seed (no env
+   seed: the defaults) and the `botSettings` field. The bot registers it from there and the CLI
+   reuses the list; the dashboard page needs no further code.
 10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
-
-Steps 8 and 9 need the registry in `main`, which lands with the next D0 branch; until then `main` builds the
-module with `core.Fixed(mod.DefaultSettings())`.
 
 ```go
 func DefaultSettings() Settings { return Settings{Shadow: true, Reply: "pong"} }

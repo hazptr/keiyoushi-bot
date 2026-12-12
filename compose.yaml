@@ -29,6 +29,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Process config every start; the settings variables only seed the database on the first start
+    # (docs/configuration.md).
     env_file: .env
     environment:
       # The password goes in PGPASSWORD (read by pgx), not the URL, so it needs no escaping.

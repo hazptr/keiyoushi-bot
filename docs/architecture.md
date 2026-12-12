@@ -8,19 +8,23 @@ Decisions behind this shape are recorded in [adr/](adr/README.md).
 
 On start, `cmd/kei-kun/main.go`:
 
-1. reads and validates the environment ([configuration.md](configuration.md)): the bootstrap values, then
-   the shared settings and each module's, each validated by its owner; any error exits with status 1;
+1. reads and validates the process configuration from the environment ([configuration.md](configuration.md));
+   any error exits with status 1;
 2. sets up the slog logger (JSON or text on stdout) as the process default, and removes a
    [health report](#health-check) left by the previous run;
 3. connects to Postgres, retrying once a second for up to a minute, and applies the embedded goose
    migrations (`internal/db/migrations`) under the schema's migration lock, logging each one applied;
+   then registers the [settings](#settings) groups (`shared`, `antispam`, `modlog`) with the
+   registry, seeding a group stored for the first time from its environment variables (an invalid
+   one exits with status 1) and warning about variables that differ from what is stored;
 4. builds the disgo client: intents Guilds, Guild Members, Guild Messages, Message Content, Guild
    Moderation; caches for guilds, channels, roles and members (members of `GUILD_ID` are chunked on
    connect); disgo's message cache is off, `modlog` keeps its own in Postgres; events run synchronously,
    with the `gwext` bulk-delete handler and no listeners yet;
 5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`,
-   `healthcheck`), handing each its settings source and the client's REST API, caches, gateway and
-   identity it uses;
+   `healthcheck`), handing each its live settings and the client's REST API, caches, gateway and
+   identity it uses; a module whose settings group (or `shared`) is invalid in the database is
+   replaced by `settings.Unavailable` (Down, with the problems) and left out of the chain;
 6. creates the [host](#the-module-host), registers the modules (`logpost` is one too), declares the
    message chain (`antispam`) and adds the host as the client's only listener;
 7. starts the host (shards and jobs; this fails for a misdeclared chain), registers the host's slash
@@ -36,7 +40,7 @@ runs none of this: it reads the health report and exits ([Health check](#health-
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `cmd/kei-kun` | Config from the environment, building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
+| `cmd/kei-kun` | Process config from the environment (`config.go`), the settings groups' env seeds and variable map (`seed.go`), registering the groups and handing out their live values (`settings.go`), building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `settings`, `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `settings`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
@@ -290,7 +294,8 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   function or the defaults, then loads the row: the database wins, and the result lists the keys
   where the seed differs from it. An invalid row gives no `Live` and its problems, for that group
   only; `settings.Unavailable` stands in for the module (Down, with the problems). `Describe` (the
-  CLI) adds a group without touching the database; `Load` and `Write` never seed. `Group.Set` (the
+  CLI) adds a group without touching the database; `Load` and `Write` never seed; `Stored` says
+  whether a group has a row. `Group.Set` (the
   dashboard) is `Write` plus the install: the snapshot and, if the module runs, its `Live` take what
   the locked row holds, the new value or, on a conflict, the current one. A mutex per group around
   the transaction and the install keeps installs in commit order. One process writes live values;
@@ -300,15 +305,22 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   module changing. Derived state (anti-spam's duplicate `Detector`) is rebuilt by comparing what it
   came from.
 
-Today `cmd/kei-kun/config.go` still reads every group from the environment and passes `core.Fixed`;
-wiring the registry into `main` (seeds from the environment, warnings where it differs from the
-database) and the switch to live values follow in the next D0 branches.
+- **Wiring.** `cmd/kei-kun` registers every group of its `settingsList` (spec, seed, field) at
+  start and passes each module its `Live` values. A group's first start seeds it from its
+  environment variables (`seed.go`: a seed function per group and the variable → key map); every
+  seed is checked before any group is registered, so a start that fails on one stores nothing
+  (`Registry.Stored` tells which groups have a row). After that the stored value wins, and a
+  variable that is set and differs from it is logged as a warning naming the dashboard page and
+  the CLI command (`Registered.Differs`, kept to the keys the environment set). A group whose
+  stored document is invalid leaves its modules (for `shared`: every module that takes it) down as
+  `settings.Unavailable`, its problems named `group.key`; the rest of the bot starts. Groups added
+  later have no seed: `Register` with a nil seed stores their defaults.
 
 ## Shadow mode
 
 Each acting module has its own shadow-mode setting, the `settings.Shadow` field of its spec (key
-`shadow`, default on; today only anti-spam's). Until the settings are loaded from the database,
-`SHADOW_MODE` (default on) sets `antispam.Settings.Shadow` at start. A feature that acts on members or
+`shadow`, default on; today only anti-spam's). `SHADOW_MODE` (default on) only seeds anti-spam's on
+its first start; after that it is changed where the settings live. A feature that acts on members or
 messages (bans, timeouts, deletes, role changes) must check it and, in shadow mode, do everything except
 the Discord write and the case: detect, record, log and post a grey `[shadow] would …` alert. Features
 that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam.md#shadow-mode).
@@ -327,7 +339,9 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
 3. Schema changes: a new migration file starting with `-- owner: <package>`.
 4. Settings: a `Settings` struct with its own `Validate`, its defaults and its spec
    ([development.md](development.md#writing-settings)).
-5. Wire it in `cmd/kei-kun/main.go`: build it with its dependencies (`core.Fixed(settings)`, the clock)
-   and register it with the host (a chain step also goes into `h.Chain`).
+5. Wire it in `cmd/kei-kun`: register its settings group (`settings.Register` with a nil seed, in
+   `loadSettings`), build it with its dependencies (the group's live value, the clock) or
+   `settings.Unavailable` when the group is invalid, and register it with the host (a chain step also
+   goes into `h.Chain`).
 6. Respect shadow mode if it acts on members or messages.
 7. Write `docs/<feature>.md`: behaviour, commands, config, permissions, failure behaviour, shadow mode.

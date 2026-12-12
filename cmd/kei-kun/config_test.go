@@ -2,15 +2,18 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hazptr/kei-kun/internal/antispam"
+	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/modlog"
 	"github.com/hazptr/kei-kun/internal/settings"
 )
@@ -33,60 +36,169 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Antispam.Shadow {
-		t.Error("shadow mode must default on")
-	}
-	if c.Antispam.HoneypotAction != antispam.ActionBan || c.Antispam.HoneypotDeleteSpan != time.Hour {
-		t.Errorf("honeypot defaults: %v %v", c.Antispam.HoneypotAction, c.Antispam.HoneypotDeleteSpan)
-	}
 	if want := filepath.Join(os.TempDir(), "kei-kun-health.json"); c.HealthFile != want {
 		t.Errorf("health file %q, want %q", c.HealthFile, want)
 	}
-	if c.Antispam.Dup.Channels != 3 || c.Antispam.Dup.Window != 30*time.Second || c.Modlog.CacheTTL != 7*24*time.Hour {
-		t.Errorf("defaults: %+v", c)
+	if c.LogLevel != slog.LevelInfo || c.LogFormat != "json" {
+		t.Errorf("logging: %v %q", c.LogLevel, c.LogFormat)
 	}
 }
 
-// TestLoadConfigDefaultsMatchSpecs: with no settings variables set, each group is its spec's
-// default, so seeding an empty environment changes nothing.
-func TestLoadConfigDefaultsMatchSpecs(t *testing.T) {
+// seedAll runs every group's seed on m.
+func seedAll(m map[string]string) (core.Shared, antispam.Settings, modlog.Settings, error) {
+	sh, errShared := seedShared(env(m))
+	as, errAntispam := seedAntispam(env(m))
+	ml, errModlog := seedModlog(env(m))
+	return sh, as, ml, errors.Join(errShared, errAntispam, errModlog)
+}
+
+// leaves flattens joined errors.
+func leaves(err error) []error {
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		if err == nil {
+			return nil
+		}
+		return []error{err}
+	}
+	var out []error
+	for _, e := range joined.Unwrap() {
+		out = append(out, leaves(e)...)
+	}
+	return out
+}
+
+// TestSeedDefaultsMatchSpecs: with no settings variables set, each group's seed is its spec's
+// default, so seeding an empty environment stores the defaults.
+func TestSeedDefaultsMatchSpecs(t *testing.T) {
 	t.Parallel()
-	c, err := LoadConfig(env(base()))
+	sh, as, ml, err := seedAll(base())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := settings.SharedSpec().Default(); !reflect.DeepEqual(c.Shared, want) {
-		t.Errorf("shared = %+v, want %+v", c.Shared, want)
+	if want := settings.SharedSpec().Default(); !reflect.DeepEqual(sh, want) {
+		t.Errorf("shared = %+v, want %+v", sh, want)
 	}
-	if want := antispam.DefaultSettings(); !reflect.DeepEqual(c.Antispam, want) {
-		t.Errorf("antispam = %+v, want %+v", c.Antispam, want)
+	if want := antispam.DefaultSettings(); !reflect.DeepEqual(as, want) {
+		t.Errorf("antispam = %+v, want %+v", as, want)
 	}
-	if want := modlog.DefaultSettings(); !reflect.DeepEqual(c.Modlog, want) {
-		t.Errorf("modlog = %+v, want %+v", c.Modlog, want)
+	if want := modlog.DefaultSettings(); !reflect.DeepEqual(ml, want) {
+		t.Errorf("modlog = %+v, want %+v", ml, want)
 	}
 }
 
-func TestLoadConfigLogChannelFallback(t *testing.T) {
+func TestSeedLogChannelFallback(t *testing.T) {
 	t.Parallel()
 	m := base()
 	m["LOG_CHANNEL_ID"] = "1"
 	m["LOG_CHANNEL_MOD"] = "2"
 	m["STAFF_ROLE_IDS"] = "10, 11"
 	m["SHADOW_MODE"] = "false"
-	c, err := LoadConfig(env(m))
+	sh, as, _, err := seedAll(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := c.Shared.Logs; l.Messages != 1 || l.Members != 1 || l.MemberUpdates != 1 || l.Mod != 2 {
+	if l := sh.Logs; l.Messages != 1 || l.Members != 1 || l.MemberUpdates != 1 || l.Mod != 2 {
 		t.Errorf("logs: %+v", l)
 	}
-	if len(c.Shared.StaffRoles) != 2 || c.Antispam.Shadow {
-		t.Errorf("staff %v shadow %v", c.Shared.StaffRoles, c.Antispam.Shadow)
+	if len(sh.StaffRoles) != 2 || as.Shadow {
+		t.Errorf("staff %v shadow %v", sh.StaffRoles, as.Shadow)
 	}
 }
 
-// TestLoadConfigErrors covers every validation path: each row breaks one variable and
-// expects exactly one error naming it, or its setting key when the group's Validate rejects it.
+// TestEnvSettingsDocumented: every seeded setting's variables are the ones
+// docs/configuration.md gives for its group and key, and the page documents no other.
+func TestEnvSettingsDocumented(t *testing.T) {
+	t.Parallel()
+	page, err := os.ReadFile("../../docs/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A row: | `VARIABLE` | `group` `key` | ...
+	row := regexp.MustCompile("(?m)^\\| `([A-Z_]+)` \\| `([a-z0-9-]+)` `([a-z0-9_]+)` \\|")
+	documented := map[string]string{}
+	for _, m := range row.FindAllStringSubmatch(string(page), -1) {
+		documented[m[1]] = m[2] + " " + m[3]
+	}
+	mapped := map[string]string{}
+	for _, s := range envSettings() {
+		mapped[s.vars[0]] = s.group + " " + s.key
+	}
+	if !reflect.DeepEqual(documented, mapped) {
+		t.Errorf("configuration.md documents %v, envSettings maps %v", documented, mapped)
+	}
+	// LOG_CHANNEL_ID is the one fallback, of the four log channels.
+	fallbacks := map[string][]string{
+		"shared log_messages":       {"LOG_CHANNEL_MESSAGES", "LOG_CHANNEL_ID"},
+		"shared log_members":        {"LOG_CHANNEL_MEMBERS", "LOG_CHANNEL_ID"},
+		"shared log_member_updates": {"LOG_CHANNEL_MEMBER_UPDATES", "LOG_CHANNEL_ID"},
+		"shared log_mod":            {"LOG_CHANNEL_MOD", "LOG_CHANNEL_ID"},
+	}
+	got := map[string][]string{}
+	for _, s := range envSettings() {
+		if len(s.vars) > 1 {
+			got[s.group+" "+s.key] = s.vars
+		}
+	}
+	if !reflect.DeepEqual(got, fallbacks) {
+		t.Errorf("settings with a fallback = %v, want %v", got, fallbacks)
+	}
+}
+
+// TestSeedsReadMappedVariables: the variables each group's seed reads are exactly those
+// envSettings maps to the group's keys, both ways.
+func TestSeedsReadMappedVariables(t *testing.T) {
+	t.Parallel()
+	mapped := map[string][]string{}
+	for _, s := range envSettings() {
+		for _, v := range s.vars {
+			if !slices.Contains(mapped[s.group], v) {
+				mapped[s.group] = append(mapped[s.group], v)
+			}
+		}
+	}
+	read := map[string][]string{}
+	for _, g := range settingsList(&botSettings{}) {
+		get := func(k string) string {
+			if !slices.Contains(read[g.name()], k) {
+				read[g.name()] = append(read[g.name()], k)
+			}
+			return ""
+		}
+		if err := g.checkSeed(get); err != nil {
+			t.Fatalf("%s: %v", g.name(), err)
+		}
+	}
+	for grp := range mapped {
+		slices.Sort(mapped[grp])
+	}
+	for grp := range read {
+		slices.Sort(read[grp])
+	}
+	if !reflect.DeepEqual(read, mapped) {
+		t.Errorf("seeds read %v, envSettings maps %v", read, mapped)
+	}
+}
+
+func TestEnvVariable(t *testing.T) {
+	t.Parallel()
+	m := map[string]string{"LOG_CHANNEL_ID": "1", "LOG_CHANNEL_MOD": "2", "SHADOW_MODE": " ", "LOG_CHANNEL_MEMBER_UPDATES": "0"}
+	for _, c := range []struct{ group, key, want string }{
+		{"shared", "log_mod", "LOG_CHANNEL_MOD"},
+		{"shared", "log_members", "LOG_CHANNEL_ID"},
+		{"antispam", "shadow", ""},                                     // blank is unset
+		{"shared", "log_member_updates", "LOG_CHANNEL_MEMBER_UPDATES"}, // 0 counts as set: the seed refuses it
+		{"antispam", "nope", ""},
+	} {
+		if got := envVariable(env(m), c.group, c.key); got != c.want {
+			t.Errorf("envVariable(%s, %s) = %q, want %q", c.group, c.key, got, c.want)
+		}
+	}
+}
+
+// TestLoadConfigErrors covers every validation path of the process configuration and the
+// seeds: each row breaks one variable and expects exactly one error naming it, or its setting
+// key when the group's Validate rejects it.
 func TestLoadConfigErrors(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -126,7 +238,11 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"duplicate window zero", map[string]string{"DUPLICATE_WINDOW": "0s"}, "duplicate_window"},
 		{"duplicate text length zero", map[string]string{"DUPLICATE_MIN_TEXT_LENGTH": "0"}, "duplicate_min_text_length"},
 		{"softban without history", map[string]string{"HONEYPOT_ACTION": "softban", "HONEYPOT_DELETE_MESSAGES": "0"}, "honeypot_delete_messages"},
-		{"zero staff role", map[string]string{"STAFF_ROLE_IDS": "1, 0"}, "staff_roles"},
+		{"zero staff role", map[string]string{"STAFF_ROLE_IDS": "1, 0"}, "STAFF_ROLE_IDS"},
+		{"zero log channel", map[string]string{"LOG_CHANNEL_MOD": "0"}, "LOG_CHANNEL_MOD"},
+		{"guild above the ID range", map[string]string{"GUILD_ID": "9223372036854775808"}, "GUILD_ID"},
+		{"honeypot channel above the ID range", map[string]string{"HONEYPOT_CHANNEL_ID": "9223372036854775808"}, "HONEYPOT_CHANNEL_ID"},
+		{"staff role above the ID range", map[string]string{"STAFF_ROLE_IDS": "1 18446744073709551615"}, "STAFF_ROLE_IDS"},
 		{"repeated staff role", map[string]string{"STAFF_ROLE_IDS": "1, 1"}, "staff_roles"},
 	}
 	for _, c := range cases {
@@ -139,13 +255,14 @@ func TestLoadConfigErrors(t *testing.T) {
 			m[k] = v
 		}
 		_, err := LoadConfig(env(m))
+		_, _, _, seedErr := seedAll(m)
+		err = errors.Join(err, seedErr)
 		if err == nil {
 			t.Errorf("%s: no error", c.name)
 			continue
 		}
-		var joined interface{ Unwrap() []error }
-		if !errors.As(err, &joined) || len(joined.Unwrap()) != 1 {
-			t.Errorf("%s: want exactly one error, got %v", c.name, err)
+		if n := len(leaves(err)); n != 1 {
+			t.Errorf("%s: want exactly one error, got %d: %v", c.name, n, err)
 		}
 		if !strings.Contains(err.Error(), c.key) {
 			t.Errorf("%s: error does not name %s: %v", c.name, c.key, err)
@@ -158,13 +275,31 @@ func TestLoadConfigAllErrorsAtOnce(t *testing.T) {
 	m := base()
 	delete(m, "DISCORD_TOKEN")
 	m["GUILD_ID"] = "abc"
-	m["HONEYPOT_ACTION"] = "kick"
-	m["DUPLICATE_TIMEOUT"] = "999h"
+	m["LOG_FORMAT"] = "xml"
 	_, err := LoadConfig(env(m))
 	if err == nil {
 		t.Fatal("want errors")
 	}
-	for _, want := range []string{"DISCORD_TOKEN", "GUILD_ID", "HONEYPOT_ACTION", "duplicate_timeout"} {
+	for _, want := range []string{"DISCORD_TOKEN", "GUILD_ID", "LOG_FORMAT"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %s: %v", want, err)
+		}
+	}
+}
+
+// TestSeedAllErrorsAtOnce: a group's seed reports its unparsable variables and Validate's
+// problems together.
+func TestSeedAllErrorsAtOnce(t *testing.T) {
+	t.Parallel()
+	m := base()
+	m["HONEYPOT_ACTION"] = "kick"
+	m["DUPLICATE_TIMEOUT"] = "999h"
+	m["DUPLICATE_WINDOW"] = "soon"
+	_, err := seedAntispam(env(m))
+	if n := len(leaves(err)); n != 3 {
+		t.Fatalf("want 3 errors, got %d: %v", n, err)
+	}
+	for _, want := range []string{"HONEYPOT_ACTION", "DUPLICATE_WINDOW", "duplicate_timeout"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s: %v", want, err)
 		}
@@ -186,11 +321,14 @@ func TestLoadConfigLimits(t *testing.T) {
 		{"two channels", map[string]string{"DUPLICATE_CHANNELS": "2"}},
 		{"text log format, debug level", map[string]string{"LOG_FORMAT": "text", "LOG_LEVEL": "DEBUG"}},
 		{"padded values", map[string]string{"SHADOW_MODE": " 0 ", "STAFF_ROLE_IDS": " 1 ,2 "}},
+		{"largest IDs", map[string]string{"GUILD_ID": "9223372036854775807", "HONEYPOT_CHANNEL_ID": "9223372036854775807"}},
 	}
 	for _, c := range cases {
 		m := base()
 		maps.Copy(m, c.set)
-		if _, err := LoadConfig(env(m)); err != nil {
+		_, cfgErr := LoadConfig(env(m))
+		_, _, _, seedErr := seedAll(m)
+		if err := errors.Join(cfgErr, seedErr); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}

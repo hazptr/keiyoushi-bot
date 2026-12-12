@@ -53,6 +53,14 @@ func (r *Registry) Group(name string) (*Group, bool) {
 	return nil, false
 }
 
+// Stored reports whether the group named name has a row for the registry's guild, reading the
+// database only: the group need not be added. The bot asks before registering, so a start
+// whose seeds are invalid stores nothing.
+func (r *Registry) Stored(ctx context.Context, name string) (bool, error) {
+	_, ok, err := readRow(ctx, r.pool, r.guild, name)
+	return ok, err
+}
+
 func (r *Registry) add(g *Group) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

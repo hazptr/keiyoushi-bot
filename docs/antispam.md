@@ -115,7 +115,7 @@ restart.
 
 ## Shadow mode
 
-`SHADOW_MODE=true` (the default, also when unset) makes anti-spam take **no action on Discord**: no ban,
+The `shadow` setting (on by default; seeded from `SHADOW_MODE` on the first start) makes anti-spam take **no action on Discord**: no ban,
 unban, timeout or delete, no case, no role ping. Everything else still happens: detection, the
 `honeypot_hits` row (with `shadow = true`), the process log line and the grey `[shadow]` alert. Repeats
 are handled as in live mode (one alert per burst, late copies only logged), so the alerts match what
@@ -127,8 +127,9 @@ affected by shadow mode.
 
 `HONEYPOT_CHANNEL_ID`, `HONEYPOT_ACTION`, `HONEYPOT_DELETE_MESSAGES`, `DUPLICATE_CHANNELS`,
 `DUPLICATE_WINDOW`, `DUPLICATE_MIN_TEXT_LENGTH`, `DUPLICATE_TIMEOUT`, `ANTISPAM_ALERT_ROLE_ID`,
-`STAFF_ROLE_IDS`, `SHADOW_MODE`; alerts go to `LOG_CHANNEL_MOD` (or `LOG_CHANNEL_ID`). Details and
-limits: [configuration.md](configuration.md).
+`STAFF_ROLE_IDS`, `SHADOW_MODE`; alerts go to `LOG_CHANNEL_MOD` (or `LOG_CHANNEL_ID`). These variables
+seed the `antispam` and `shared` settings groups on the first start; after that the database holds
+them. Details and limits: [configuration.md](configuration.md).
 
 ## Required permissions
 
