@@ -272,7 +272,7 @@ module:
    takes `core.Source[core.Shared]`).
 9. One entry in `main`'s `settingsList` (`cmd/kei-kun/settings.go`): the spec, a nil seed (no env
    seed: the defaults) and the `botSettings` field. The bot registers it from there and the CLI
-   reuses the list; the dashboard page needs no further code.
+   (`kei-kun settings`) describes it from there; neither it nor the dashboard page needs further code.
 10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
 
 ```go
@@ -295,8 +295,9 @@ Kinds: `Bool`, `Int`, `Duration`, `String` (`MaxLen` in runes; no control charac
 and tab), `Enum` (a `~string` type and its `settings.Choice` values with labels),
 `Channel`/`Channels` (`ChannelTypes` filters the picker), `Role`/`Roles` (IDs up to 2⁶³−1). IDs and
 lists may always be unset (`null`, empty), meaning off. `Optional` lets a string be `""`; any other
-string must not be blank, checked before `Validate` runs. `settings.ParseText` turns trimmed text (a
-CLI argument, a form field) into a value of the field's kind; `""` unsets.
+string must not be blank nor start or end with whitespace, checked before `Validate` runs. `settings.ParseText` turns trimmed text (a
+CLI argument, a form field) into a value of the field's kind; `""` unsets. `settings.FormatText` is
+its inverse (every stored value's text parses back to it), which `kei-kun settings show` prints.
 
 ## Writing a query
 

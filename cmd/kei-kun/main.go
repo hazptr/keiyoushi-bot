@@ -1,6 +1,7 @@
 // Command kei-kun runs the keiyoushi Discord bot: it reads the process configuration, loads the
 // settings from the database (ADR 0004), builds the modules and runs them on the host (ADR
-// 0003). `kei-kun healthcheck` probes a running bot instead (the container's healthcheck).
+// 0003). `kei-kun healthcheck` probes a running bot instead (the container's healthcheck), and
+// `kei-kun settings` shows and changes the stored settings (settingscli.go).
 package main
 
 import (
@@ -54,12 +55,22 @@ const (
 	restCloseTimeout    = 2 * time.Second
 )
 
+// Exit statuses of the subcommands; settingscli's are the same.
+const (
+	exitOK     = 0
+	exitFailed = 1 // it ran and failed
+	exitUsage  = 2 // the command line doesn't parse
+)
+
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 {
-		os.Exit(command(os.Args[1:], os.Getenv, os.Stdout, time.Now()))
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := command(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, time.Now())
+		stop()
+		os.Exit(code)
 	}
 	if err := run(); err != nil {
 		// run installs the configured logger as the default; before that (bad config) this is
@@ -70,26 +81,30 @@ func main() {
 	}
 }
 
-// command runs the subcommand args name, writing its result to out, and returns the exit
-// status.
-func command(args []string, get func(string) string, out io.Writer, now time.Time) int {
+// command runs the subcommand args name and returns the exit status: 0 done, 1 failed, 2 a
+// command line that doesn't parse. healthcheck writes its result to out, failures included (the
+// probe's output is what Docker keeps); settings writes failures to errOut.
+func command(ctx context.Context, args []string, get func(string) string, out, errOut io.Writer, now time.Time,
+) int {
 	switch args[0] {
+	case "settings":
+		return settingsCommand(ctx, args[1:], get, out, errOut)
 	case "healthcheck":
 		r := &envReader{get: get}
 		path := r.healthFile()
 		if err := errors.Join(r.errs...); err != nil {
 			_, _ = fmt.Fprintf(out, "unhealthy: %v\n", err) // the exit status is the result
-			return 1
+			return exitFailed
 		}
 		if err := healthcheck.Check(path, now); err != nil {
 			_, _ = fmt.Fprintf(out, "unhealthy: %v\n", err) // the exit status is the result
-			return 1
+			return exitFailed
 		}
 		_, _ = fmt.Fprintln(out, "healthy") // the exit status is the result
-		return 0
+		return exitOK
 	default:
-		_, _ = fmt.Fprintf(out, "unknown command %q; the only one is healthcheck\n", args[0]) // the exit status is the result
-		return 2
+		_, _ = fmt.Fprintf(errOut, "unknown command %q; the commands are healthcheck and settings\n", args[0]) // the exit status is the result
+		return exitUsage
 	}
 }
 

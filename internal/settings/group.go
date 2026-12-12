@@ -53,8 +53,9 @@ const (
 
 // Actor is who writes a change.
 type Actor struct {
-	UserID snowflake.ID // the staff member; 0 for the CLI
-	Via    string       // ViaDashboard or ViaCLI
+	// UserID is the staff member; 0 for a CLI write that names nobody.
+	UserID snowflake.ID
+	Via    string // ViaDashboard or ViaCLI
 }
 
 // Patch is a change to a group's document.
@@ -76,7 +77,7 @@ type Doc struct {
 	Version   int64
 	Values    map[string]json.RawMessage // every stored key, unknown ones too; read-only
 	UpdatedAt time.Time
-	UpdatedBy snowflake.ID // 0: seed or CLI
+	UpdatedBy snowflake.ID // 0: the seed, or a CLI write naming nobody
 	// Problems are the document's decode and Validate problems, all of them; Field "" is about
 	// the group as a whole. A document with problems isn't in use.
 	Problems []core.FieldError
@@ -90,7 +91,7 @@ type Change struct {
 	Version int64
 	// Before is the document this version replaced; nil for the seed (version 1).
 	Before, After map[string]json.RawMessage
-	ActorID       snowflake.ID // 0: seed or CLI
+	ActorID       snowflake.ID // 0: the seed, or a CLI write naming nobody
 	Via           string       // ViaSeed, ViaCLI or ViaDashboard
 	At            time.Time
 }
@@ -197,6 +198,9 @@ func (g *Group) Fields() []FieldInfo {
 	}
 	return out
 }
+
+// Defaults is the group's default document, every field in its canonical form.
+func (g *Group) Defaults() (map[string]json.RawMessage, error) { return g.impl.defaults() }
 
 // down reports whether the group's module is down since start: registered without a live value.
 func (g *Group) down() bool {

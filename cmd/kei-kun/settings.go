@@ -37,11 +37,14 @@ type settingsGroup interface {
 	checkSeed(get func(string) string) error
 	// register registers the group, seeded from get's variables, into its botSettings field.
 	register(ctx context.Context, reg *settings.Registry, get func(string) string, log *slog.Logger) error
+	// describe adds the group to reg without touching the database: the CLI's way in.
+	describe(reg *settings.Registry) error
 }
 
 // settingsList is every settings group the bot has, in registration order, with its seed (nil
 // for a group added after ADR 0004: the defaults) and the field of s it fills. A new module's
-// group is one line here and a field in botSettings.
+// group is one line here and a field in botSettings; the CLI (settingscli.go) describes the same
+// list, so it needs nothing more.
 func settingsList(s *botSettings) []settingsGroup {
 	return []settingsGroup{
 		&entry[core.Shared]{spec: settings.SharedSpec(), seed: seedShared, dst: &s.shared},
@@ -58,6 +61,13 @@ type entry[T core.Settings] struct {
 }
 
 func (e *entry[T]) name() string { return e.spec.Name }
+
+func (e *entry[T]) describe(reg *settings.Registry) error {
+	if _, err := settings.Describe(reg, e.spec); err != nil {
+		return fmt.Errorf("describe settings group %s: %w", e.spec.Name, err)
+	}
+	return nil
+}
 
 func (e *entry[T]) checkSeed(get func(string) string) error {
 	if e.seed == nil {

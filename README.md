@@ -56,8 +56,9 @@ right-click → Copy ID. Every variable, its default and its limits: [docs/confi
 The settings (staff roles, log channels, anti-spam and logging) live in the database. Their variables
 in `.env` only seed it on the first start; after that the stored values win, a variable that differs is
 ignored with a warning in the log, and settings are changed on the dashboard or with
-`docker compose exec kei-kun /kei-kun settings set <group> <key> <value>` (then restart). Get them right
-in `.env` before the first start.
+`docker compose exec kei-kun /kei-kun settings set <group> <key> <value>` (then restart; `settings show`
+lists them, [docs/configuration.md](docs/configuration.md#settings-cli)). Get them right in `.env` before
+the first start.
 
 ## Running
 
@@ -128,7 +129,7 @@ start the new version and restore the dump into it as above.
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): process, packages, event flow, database, adding a feature
-- [docs/configuration.md](docs/configuration.md): every environment variable, and which only seed the settings
+- [docs/configuration.md](docs/configuration.md): every environment variable, which only seed the settings, and the settings CLI
 - [docs/antispam.md](docs/antispam.md) and [docs/logging.md](docs/logging.md): what slice 1 does, exactly
 - [docs/development.md](docs/development.md): setup, make targets, testing, hooks, commits
 - [docs/code-standard.md](docs/code-standard.md): the code standard every change meets

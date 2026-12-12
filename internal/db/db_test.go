@@ -111,3 +111,37 @@ func TestOpenPasswordFromEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestConnectFailsFast: Connect makes one attempt; a server that isn't there is an error within
+// the timeout, not after Open's wait for the context.
+func TestConnectFailsFast(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	pool, err := db.Connect(t.Context(), "postgres://x@127.0.0.1:1/x?sslmode=disable", 2*time.Second)
+	if err == nil {
+		pool.Close()
+		t.Fatal("connected to nothing")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+// TestConnectRefusedLogin: a wrong password fails at once too.
+func TestConnectRefusedLogin(t *testing.T) {
+	t.Parallel()
+	u, err := url.Parse(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := db.Connect(t.Context(), u.String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("right password: %v", err)
+	}
+	ok.Close()
+	u.User = url.UserPassword(u.User.Username(), "wrong")
+	if pool, err := db.Connect(t.Context(), u.String(), 5*time.Second); err == nil {
+		pool.Close()
+		t.Fatal("connected with a wrong password")
+	}
+}

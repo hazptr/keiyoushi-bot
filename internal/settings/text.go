@@ -15,7 +15,8 @@ import (
 
 // ParseText turns a text value (a CLI argument, form input) into a document value by kind: IDs
 // decimal, lists comma- or space-separated, durations in Go syntax ("90s", "1h30m"), bools as
-// strconv.ParseBool reads them, enums one of the values. The text is trimmed first. "" unsets an
+// strconv.ParseBool reads them, enums one of the values, strings as they are. The text is
+// trimmed first, strings included (a stored string never starts or ends with whitespace). "" unsets an
 // ID, a list or an Optional string, and is an error for any other kind. Errors are
 // core.FieldErrors naming f.Key.
 func ParseText(f FieldInfo, s string) (json.RawMessage, error) {
@@ -88,4 +89,52 @@ func parseIDsText(s string) (json.RawMessage, error) {
 		ids[i] = id
 	}
 	return encodeIDs(ids)
+}
+
+// FormatText is ParseText's inverse: a document value as the text ParseText reads back to the
+// same value. IDs are decimal, lists comma-separated without spaces, durations in Go syntax,
+// bools "true" or "false", strings as they are (quotes, backslashes, newlines and tabs
+// included); an unset ID or list and an empty string are "". Quoting the text for a shell is
+// the caller's. A value that doesn't decode for
+// f is a core.FieldError naming f.Key, as decoding the document reports it.
+func FormatText(f FieldInfo, raw json.RawMessage) (string, error) {
+	s, err := formatText(f, raw)
+	if err != nil {
+		return "", core.FieldError{Field: f.Key, Msg: err.Error()}
+	}
+	return s, nil
+}
+
+func formatText(f FieldInfo, raw json.RawMessage) (string, error) {
+	switch f.Kind {
+	case KindBool:
+		b, err := decodeBool(f, raw)
+		return strconv.FormatBool(b), err
+	case KindInt:
+		n, err := decodeInt(f, raw)
+		return strconv.Itoa(n), err
+	case KindDuration:
+		d, err := decodeDuration(f, raw)
+		return d.String(), err
+	case KindString:
+		return decodeString(f, raw)
+	case KindEnum:
+		s, err := decodeEnum[string](f, raw)
+		return s, err
+	case KindChannel, KindRole:
+		id, err := decodeID(f, raw)
+		if err != nil || id == 0 {
+			return "", err
+		}
+		return id.String(), nil
+	case KindChannels, KindRoles:
+		ids, err := decodeIDs(f, raw)
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			parts[i] = id.String()
+		}
+		return strings.Join(parts, ","), err
+	default:
+		return "", fmt.Errorf("unknown kind %q", f.Kind)
+	}
 }

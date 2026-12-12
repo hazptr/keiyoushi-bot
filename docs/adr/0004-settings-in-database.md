@@ -498,3 +498,28 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   it, so a new module's group is one entry there. The differing-value warning is one log record
   per key with static text and `variable`, `group`, `key`, `fix` attributes; each group's load
   ends with one `settings loaded` info record (version, seeded, valid, shadow if it has one).
+- 2026-12-12, `d0-cli`: **`kei-kun settings show|set|reset|history`**: `reset <group> <key>...`
+  (a `Patch.Reset`) and `history <group> [--limit n]` (`Group.History`) join `show` and `set`. **The
+  CLI is its own package**, `internal/settingscli` (`Run(ctx, args, open, out, errOut)`), an editor
+  like the dashboard's: `cmd/kei-kun` keeps the environment, the pool and `describeGroups`, and
+  passes `open` (called once the command line parses, so usage errors need no database).
+  **It connects once** (`db.Connect`, new: one attempt, 5 s) instead of `db.Open`'s wait.
+  **The author is a Discord user ID**: `set` and `reset` take `--by <user ID>` (an empty one is
+  refused), written as `actor_id`/`updated_by` with `via = 'cli'`; without it they stay NULL. An OS
+  user name has no column to go in, and in the distroless image every `exec` is the same `nonroot`
+  user, so it would name nobody; `--by` is a label for the audit trail, not a check.
+  **`settings.FormatText`** (`ParseText`'s inverse) and **`Group.Defaults`** (the default document)
+  are new in `settings`. **Text round-trips**: `ParseText` trims strings as it trims everything,
+  so a stored **string with whitespace at either end is now a decode problem** (a tightening with
+  no data migration: no group has a string field yet); every stored value's `FormatText` text
+  parses back to it, and the CLI prints it as one shell word (bare, `'…'`, or `$'…'` for newlines
+  and tabs) that pastes back into `set`. A write first reads all it needs (defaults, fields), so
+  exit 1 means nothing was written unless only printing the result failed, which the message
+  says; the report lists the keys whose stored value changed, not the keys named. **Wording of a
+  missing group**: `show` prints "<group> (<title>): not stored yet, the bot stores it on its first
+  start; the defaults:", `history` the same without the defaults, `set`/`reset` fail with "settings
+  group <group> isn't stored yet: start the bot once, it stores the group on its first start", and
+  a database without the settings tables (the bot never ran its migrations) gives "the database has
+  no settings yet: start the bot once" for every command. The CLI reads only `GUILD_ID` and
+  `DATABASE_URL` and doesn't migrate. Exit status 0 done, 1 failed or refused, 2 usage or no such
+  group, as `healthcheck`'s; an unknown command now goes to stderr.

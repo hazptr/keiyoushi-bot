@@ -28,6 +28,7 @@ var (
 	errString   = errors.New("want a string")
 	errID       = errors.New("want an ID as a decimal string, or null")
 	errBlank    = errors.New("is blank")
+	errPadded   = errors.New("starts or ends with whitespace")
 	errControl  = errors.New("contains a control character other than newline or tab")
 	errIDs      = errors.New("want a list of IDs as decimal strings")
 )
@@ -177,7 +178,8 @@ func decodeString(info FieldInfo, raw json.RawMessage) (string, error) {
 }
 
 // checkString applies a string field's Optional and MaxLen, and refuses control characters
-// (JSONB can't store NUL) except newline and tab, which a message text may need.
+// (JSONB can't store NUL) except newline and tab, which a message text may need, and whitespace
+// at either end, which ParseText trims: every stored string reads back from its text unchanged.
 func checkString(info FieldInfo, s string) error {
 	switch {
 	case s == "" && info.Optional:
@@ -192,6 +194,9 @@ func checkString(info FieldInfo, s string) error {
 	}
 	if strings.ContainsFunc(s, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' }) {
 		return errControl
+	}
+	if strings.TrimSpace(s) != s {
+		return errPadded
 	}
 	return nil
 }

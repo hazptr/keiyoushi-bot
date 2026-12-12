@@ -38,13 +38,13 @@ one of a group's variables is invalid, none of its variables are compared with t
 
 - Each group (`shared`, `antispam`, `modlog`) is one JSON document per guild in `guild_settings`, with
   a version. A key that isn't stored takes its default.
-- Every version is kept in `guild_settings_audit`: who changed it (a staff member, or none for the
-  seed and the CLI), how (`seed`, `cli`, `dashboard`), when, and the document written. The first
-  start's seed is version 1.
+- Every version is kept in `guild_settings_audit`: who changed it (a staff member; none for the
+  seed, and for the CLI unless `--by` names one), how (`seed`, `cli`, `dashboard`), when, and the
+  document written. The first start's seed is version 1. `kei-kun settings history` lists them.
 - **A variable that differs from the stored value** is logged at every start as a warning and
   ignored: `settings variable differs from the stored value and is ignored`, with the `variable`,
   its `group` and `key`, and a `fix`: change it on the dashboard's page for the group, or with
-  `kei-kun settings set <group> <key> <value>`. Only variables that are set are compared; an unset
+  [`kei-kun settings set <group> <key> <value>`](#settings-cli). Only variables that are set are compared; an unset
   one never warns, whatever is stored. To make the warning go away, change the setting where it lives
   and then remove the variable from `.env` (or set it to the stored value). `LOG_CHANNEL_ID` warns
   for each `log_*` key it seeds that now differs; once any does, replace it with the per-category
@@ -57,10 +57,72 @@ one of a group's variables is invalid, none of its variables are compared with t
   the next restart.
 - Each start logs one `settings loaded` record per group: its `version`, whether it was `seeded` now,
   whether it is `valid`, and for anti-spam its `shadow` mode.
-- The admin CLI and the dashboard are later D0/D2 work. Until they land, a development database
-  can be recreated (`docker compose down -v`) to seed again from `.env`; that also recreates
-  development databases made before the store (its migration was edited in place before the first
-  deployment).
+- The dashboard (D2) is the main editor; until it lands, the [settings CLI](#settings-cli) is the
+  way to change a stored group. A development database can also be recreated (`docker compose down
+  -v`) to seed again from `.env`; that also recreates development databases made before the store
+  (its migration was edited in place before the first deployment).
+
+## Settings CLI
+
+`kei-kun settings` shows and changes the stored settings. Run it in the bot's container, whose
+environment gives it `GUILD_ID` and `DATABASE_URL` (the only variables it reads):
+
+```sh
+docker compose exec kei-kun /kei-kun settings show [<group>]
+docker compose exec kei-kun /kei-kun settings set [--by <user ID>] <group> <key> <value> [<key> <value>...]
+docker compose exec kei-kun /kei-kun settings reset [--by <user ID>] <group> <key>...
+docker compose exec kei-kun /kei-kun settings history [--limit <n>] <group>
+docker compose restart kei-kun   # after set or reset: the bot reads its settings at start
+```
+
+When the bot isn't running, `docker compose run --rm kei-kun settings …` works the same. Options
+come before the group. The CLI makes one attempt to reach the database (5 s at most): a database
+that is down or refuses the login is an error at once, with the reason.
+
+**Values are printed as shell words**, so a value `show` prints can be pasted back into `set`
+as it is: bare when it holds only letters, digits and `_-.,:/@%+=` (`1h0m0s`, `1,2`, `ban`), in
+single quotes otherwise (`'two words'`, `''` for an unset ID, an empty list or an empty string),
+and as `$'…'` with `\n`, `\t`, `\'` and `\\` escapes when it holds a newline or a tab, so the row
+stays on one line (bash, zsh and current POSIX shells read it). `set` trims every value; a stored
+string never starts or ends with whitespace (it would be a problem), so nothing is lost. A value
+that doesn't decode is shown as its stored JSON (`"kick"`), as is a key no setting knows.
+
+- **`show`** prints every group (or one): its version and the last change (how, by whom, when),
+  then a row per setting: key, value, type (an enum's values, `ban|softban`) and a note, `default`
+  when the group doesn't store the key (it takes the default and follows it), `invalid` when it has
+  a problem. A seeded group stores every key, so `default` appears after a `reset` or for settings
+  added later. Keys the group stores but no setting knows are listed as `unknown key`. An invalid
+  group lists its problems by key; its modules stay down until it is fixed and the bot restarted.
+- **`set`** takes a key and a value per setting, one argument each, in the formats above: `1,2`
+  or `'1 2'` for a list, `''` to unset an ID or a list, `60m` for a duration. Every value is parsed,
+  then the changed group is checked as a whole (the same rules as a start: `Validate`), and it is
+  written only if all of it is valid; otherwise nothing is written and every problem is listed by
+  key. Set several keys at once when one rule spans them (`honeypot_action softban
+  honeypot_delete_messages 1h`), or to fix an invalid group in one go. Values are stored in their
+  canonical form (`60m` becomes `1h0m0s`); setting the value a key already has writes nothing.
+  After a write it lists the keys whose stored value changed (`key = value`, `reset to the
+  default`, `removed`), which can include a key whose stored form was rewritten canonically.
+- **`reset`** removes keys from the group, so they take their defaults (and follow them when a later
+  version changes them). It also removes a stored key no setting knows.
+- **`history`** lists the group's versions, newest first (20 by default; `--limit` up to 1000): how
+  each was written, by whom, when, and the keys it changed (`old -> new`, `(default)` for a key not
+  stored); the seed lists what it stored.
+- **`--by <user ID>`** records a Discord user as the change's author (`actor_id`, shown by `show`
+  and `history`); without it the change is recorded as the CLI's, author unknown. An empty `--by`
+  is refused. It is a label for
+  the audit trail, not a permission check: whoever can run the command can change any setting.
+- **Applies on restart.** The CLI is another process; the bot reads its settings when it starts
+  and doesn't watch the table. A dashboard save of the same group in the meantime conflicts and
+  shows the CLI's value. If the group changes between the CLI's read and its write, the CLI writes
+  nothing and says to run the command again.
+- The CLI never stores a group the bot hasn't: before the bot's first start `show` prints the
+  defaults marked `not stored yet` and `set`/`reset` refuse; before its migrations ran (no
+  tables) every command says to start the bot once.
+- Exit status: `0` done (also for a change that changed nothing); `1` failed or refused, with
+  nothing written, except when only printing the result failed after a write (the message then
+  says the change may have been saved); `2` a command line that doesn't parse or names no group
+  (unknown subcommand or group, missing arguments, a bad option), with the usage. Results go to
+  stdout, failures to stderr.
 
 ## Required
 

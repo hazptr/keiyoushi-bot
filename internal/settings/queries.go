@@ -19,7 +19,7 @@ type row struct {
 	values    map[string]json.RawMessage
 	version   int64
 	updatedAt time.Time
-	updatedBy snowflake.ID // 0: seed or CLI
+	updatedBy snowflake.ID // 0: the seed, or a CLI write naming nobody
 }
 
 // newRow converts the columns every row query returns.

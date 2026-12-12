@@ -11,7 +11,7 @@ CREATE TABLE guild_settings (
     value      JSONB       NOT NULL CHECK (jsonb_typeof(value) = 'object'),
     version    BIGINT      NOT NULL CHECK (version >= 1),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- The staff member who wrote it; NULL for the seed and the CLI.
+    -- The staff member who wrote it; NULL for the seed and a CLI write naming nobody.
     updated_by BIGINT,
     PRIMARY KEY (guild_id, grp)
 );
@@ -24,7 +24,7 @@ CREATE TABLE guild_settings_audit (
     -- version 1 is the seed
     version  BIGINT      NOT NULL,
     value    JSONB       NOT NULL,
-    -- staff member; NULL: seed, CLI
+    -- staff member; NULL: seed, CLI naming nobody
     actor_id BIGINT,
     via      TEXT        NOT NULL CHECK (via IN ('seed', 'cli', 'dashboard')),
     at       TIMESTAMPTZ NOT NULL DEFAULT now(),

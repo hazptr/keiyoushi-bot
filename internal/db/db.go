@@ -56,6 +56,28 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 }
 
+// Connect is Open without the wait, for a command that should fail fast: one attempt to reach
+// Postgres, bounded by timeout (dialling and authenticating included), and a pool whose later
+// connections get the same bound. A server that is down or refuses the login is an error at once.
+func Connect(ctx context.Context, url string, timeout time.Duration) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	cfg.ConnConfig.ConnectTimeout = timeout
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create pool: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to the database: %w", err)
+	}
+	return pool, nil
+}
+
 // Migrate applies all pending embedded migrations. Migrators of one schema run one at a time
 // (schemaLock), so two processes starting together apply each migration once.
 func Migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) (err error) {

@@ -226,6 +226,8 @@ func TestDecodeErrors(t *testing.T) {
 		{"string with escape", "name", `"\u001b[0m"`, "contains a control character other than newline or tab"},
 		{"string with DEL", "note", `"a\u007f"`, "contains a control character other than newline or tab"},
 		{"string with C1 control", "note", `"a\u0085"`, "contains a control character other than newline or tab"},
+		{"string with leading space", "name", `" a"`, "starts or ends with whitespace"},
+		{"string with trailing newline", "note", `"a\n"`, "starts or ends with whitespace"},
 		{"string too long", "note", `"abcd"`, "longer than 3 characters"},
 		{"string too long in runes", "note", `"äöüß"`, "longer than 3 characters"},
 		{"enum unknown", "mode", `"c"`, "want one of a, b"},

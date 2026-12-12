@@ -34,24 +34,28 @@ On start, `cmd/kei-kun/main.go`:
    left), closes the REST client and the pool. Compose allows 25 s (`stop_grace_period`).
 
 `main` holds no commands or handlers and starts no goroutines of its own. `kei-kun healthcheck`
-runs none of this: it reads the health report and exits ([Health check](#health-check)).
+runs none of this: it reads the health report and exits ([Health check](#health-check)). Nor does
+`kei-kun settings`: `main` reads `GUILD_ID` and `DATABASE_URL`, connects once (`db.Connect`),
+describes the groups and hands them to `settingscli.Run`, the settings CLI
+([Settings](#settings)), which never migrates or seeds.
 
 ## Packages
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `cmd/kei-kun` | Process config from the environment (`config.go`), the settings groups' env seeds and variable map (`seed.go`), registering the groups and handing out their live values (`settings.go`), building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
+| `cmd/kei-kun` | Process config from the environment (`config.go`), the settings groups' env seeds and variable map (`seed.go`), registering the groups and handing out their live values (`settings.go`), building the services and modules, wiring the host, process lifecycle; dispatching the `healthcheck` and `settings` subcommands (`settingscli.go` opens the database and describes the groups for `settingscli`). The only place that knows every feature. | everything below |
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `settings`, `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `settings`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a `Validate` error by setting key) and the shared settings group `Shared`. No other logic. | disgo |
-| `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` for text input, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically), the spec of `core.Shared`, and the registry and store: `Register`/`Describe`, `Load`, `Write`, `Set`, `History`, `Unavailable`. Owns `guild_settings` and `guild_settings_audit` (`queries.sql`, wrapped in `queries.go`). Imports no feature. | `core`, `db`, disgo, pgx |
+| `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` and `FormatText` for text input and output, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically), the spec of `core.Shared`, and the registry and store: `Register`/`Describe`, `Load`, `Write`, `Set`, `History`, `Unavailable`. Owns `guild_settings` and `guild_settings_audit` (`queries.sql`, wrapped in `queries.go`). Imports no feature. | `core`, `db`, disgo, pgx |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
 | `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
 | `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
-| `internal/db` | The pgx pool (`Open`), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
+| `internal/settingscli` | `kei-kun settings` ([configuration.md](configuration.md#settings-cli)): parses the command line and runs `show`, `set`, `reset`, `history` on the groups `cmd/kei-kun` hands it (an `Editor` interface over `*settings.Group`), printing values as shell words. An editor, like the dashboard's package later: imports shared packages only, imported only by `cmd/kei-kun`. | `settings`, `core`, pgx |
+| `internal/db` | The pgx pool (`Open`, which waits for Postgres; `Connect`, one attempt for the CLI), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
 | `internal/testdb` | Test helper: an isolated, migrated schema per test (`Pool`, `URL`). Imported by tests only. | `db` |
 | `internal/discordtest` | Test helper: a recording fake of disgo's `rest.Rest`, a real `bot.Client` around it with seeded caches (self user `SelfID`), and builders for gateway events and interactions. Imported by tests only. | disgo, `gwext` |
@@ -74,6 +78,9 @@ Packages under `internal/` are in one of two layers:
 - **Shared packages** (`core`, `settings`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
   provides; grab-bag names (`util`, `common`, `helpers`, …) are rejected by the linter.
+
+- **Editors** (`settingscli`; later the dashboard's package) change the settings through `settings`
+  for an administrator. They import shared packages only and are imported only by `cmd/kei-kun`.
 
 A feature may import shared packages, never another feature. A shared package never imports a feature.
 `cmd/kei-kun` sits above both and is the only place that knows every feature. depguard enforces this
@@ -273,7 +280,8 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
 - **Document.** A group is stored as a JSON object: IDs as decimal strings, durations as Go strings
   (`"30s"`), enums and strings as strings, lists as arrays, an unset ID as `null`. Decoding starts from
   the defaults, so an absent key takes its default; a value that doesn't decode is a
-  `core.FieldError` for its key, as is a blank string that isn't optional (IDs and lists may always
+  `core.FieldError` for its key, as is a blank string that isn't optional or one with whitespace at
+  either end (text input is trimmed, so every stored string reads back from its text) (IDs and lists may always
   be unset; requiring one is `Validate`'s rule). Keys no
   field knows are reported and kept: writes patch the stored document.
 - **Validation.** `Validate` returns `core.FieldError`s (values) by key, joined; a cross-field rule names the
@@ -282,8 +290,8 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   `Validate`'s on the rest (fields that didn't decode keep their defaults for it, and its problems
   about them are dropped), so one edit can repair everything.
 - **Store.** `guild_settings` holds one row per guild and group: the document and a version.
-  `guild_settings_audit` keeps every version written, with who (`actor_id`) and how (`via`: `seed`,
-  `cli`, `dashboard`); a change's old value is the previous version's row (`Group.History` pairs
+  `guild_settings_audit` keeps every version written, with who (`actor_id`: the staff member, or
+  the user a CLI write names with `--by`) and how (`via`: `seed`, `cli`, `dashboard`); a change's old value is the previous version's row (`Group.History` pairs
   them). A write is one transaction: lock the row, check the base version (`ErrConflict` if it
   moved), patch, decode and validate the whole document (`ValidationError`), write version + 1 and
   its audit row. A patch sets keys (`null` clears an ID or list) and resets keys, which removes
@@ -315,6 +323,13 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   stored document is invalid leaves its modules (for `shared`: every module that takes it) down as
   `settings.Unavailable`, its problems named `group.key`; the rest of the bot starts. Groups added
   later have no seed: `Register` with a nil seed stores their defaults.
+- **CLI.** `kei-kun settings`: `cmd/kei-kun` describes every group of the same `settingsList` with
+  `Describe` (so a new group needs no CLI code) and `internal/settingscli` uses `Load`, `Write` and
+  `History`: `show` formats values with `FormatText` (quoted as shell words), `set` parses them with
+  `ParseText` and writes over the version it just loaded (a stale one is a conflict, nothing
+  written) and reports the keys whose stored value changed, `reset` writes a `Patch.Reset`. Writes are `via = 'cli'`, with `--by`'s user as the actor if given. It never seeds
+  and installs nothing: the bot picks the change up at its next start
+  ([configuration.md](configuration.md#settings-cli)).
 
 ## Shadow mode
 

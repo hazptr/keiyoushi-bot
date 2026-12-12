@@ -132,15 +132,10 @@ func LoadConfig(get func(string) string) (Config, error) {
 	r := &envReader{get: get}
 	c := Config{
 		Token:       r.required("DISCORD_TOKEN"),
-		GuildID:     r.id("GUILD_ID"),
+		GuildID:     r.guildID(),
 		DatabaseURL: r.required("DATABASE_URL"),
 		LogFormat:   r.str("LOG_FORMAT", "json"),
 		HealthFile:  r.healthFile(),
-	}
-	// id refuses 0 (it names no guild: every event would be dropped as another guild's) and IDs
-	// above the database's range.
-	if r.str("GUILD_ID", "") == "" {
-		r.errs = append(r.errs, errors.New("GUILD_ID is required"))
 	}
 	if err := c.LogLevel.UnmarshalText([]byte(r.str("LOG_LEVEL", "info"))); err != nil {
 		r.errs = append(r.errs, fmt.Errorf("LOG_LEVEL: %w", err))
@@ -148,6 +143,30 @@ func LoadConfig(get func(string) string) (Config, error) {
 	if c.LogFormat != "json" && c.LogFormat != "text" {
 		r.errs = append(r.errs, fmt.Errorf("LOG_FORMAT %q: want json or text", c.LogFormat))
 	}
+	return c, errors.Join(r.errs...)
+}
+
+// guildID is GUILD_ID, which is required. id refuses 0 (it names no guild: every event would be
+// dropped as another guild's) and IDs above the database's range.
+func (r *envReader) guildID() snowflake.ID {
+	if r.str("GUILD_ID", "") == "" {
+		r.errs = append(r.errs, errors.New("GUILD_ID is required"))
+		return 0
+	}
+	return r.id("GUILD_ID")
+}
+
+// CLIConfig is what `kei-kun settings` reads from the environment: the guild and the database,
+// as the bot reads them. In the bot's container they are the bot's own.
+type CLIConfig struct {
+	GuildID     snowflake.ID
+	DatabaseURL string
+}
+
+// LoadCLIConfig reads the CLI's configuration through get.
+func LoadCLIConfig(get func(string) string) (CLIConfig, error) {
+	r := &envReader{get: get}
+	c := CLIConfig{GuildID: r.guildID(), DatabaseURL: r.required("DATABASE_URL")}
 	return c, errors.Join(r.errs...)
 }
 

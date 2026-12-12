@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/hazptr/kei-kun/internal/core"
@@ -111,4 +112,114 @@ func TestParseTextUnknownKind(t *testing.T) {
 	if _, err := ParseText(FieldInfo{Key: "k", Kind: "colour"}, "red"); err == nil {
 		t.Error("want an error for an unknown kind")
 	}
+}
+
+func TestFormatText(t *testing.T) {
+	t.Parallel()
+	info := map[string]FieldInfo{}
+	for _, f := range sampleSpec().Fields {
+		info[f.Info().Key] = f.Info()
+	}
+	tests := []struct {
+		name, key, raw string
+		want           string
+		msg            string // the error's message; "" for none
+	}{
+		{"bool", "on", `true`, "true", ""},
+		{"int", "count", `-7`, "-7", ""},
+		{"duration", "wait", `"90m"`, "1h30m0s", ""},
+		{"string", "name", `"a b"`, "a b", ""},
+		{"optional string empty", "note", `""`, "", ""},
+		{"enum", "mode", `"b"`, "b", ""},
+		{"channel", "room", `"123"`, "123", ""},
+		{"channel unset", "room", `null`, "", ""},
+		{"list", "rooms", `["1","2"]`, "1,2", ""},
+		{"list empty", "roles", `[]`, "", ""},
+		{"list null", "roles", `null`, "", ""},
+		{"bool bad", "on", `"yes"`, "", "want true or false"},
+		{"enum not a choice", "mode", `"c"`, "", "want one of a, b"},
+		{"list bad entry", "roles", `["1","x"]`, "", `"x" is not an ID`},
+		{"string too long", "note", `"abcd"`, "", "longer than 3 characters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := FormatText(info[tt.key], json.RawMessage(tt.raw))
+			if tt.msg == "" {
+				if err != nil || got != tt.want {
+					t.Errorf("FormatText(%s) = %q, %v; want %q", tt.raw, got, err, tt.want)
+				}
+				return
+			}
+			var fe core.FieldError
+			if !errors.As(err, &fe) || fe.Field != tt.key || fe.Msg != tt.msg || got != "" {
+				t.Errorf("FormatText(%s) = %q, %v; want a FieldError for %s: %s", tt.raw, got, err, tt.key, tt.msg)
+			}
+		})
+	}
+	if _, err := FormatText(FieldInfo{Key: "k", Kind: "colour"}, json.RawMessage(`"red"`)); err == nil {
+		t.Error("want an error for an unknown kind")
+	}
+}
+
+// TestFormatTextRoundTrip: ParseText reads FormatText's text of a stored value back to the same
+// value, for every kind; strings keep quotes, backslashes, inner newlines and tabs. A string
+// with whitespace at either end can't be stored (ParseText would trim it), so it has no text.
+func TestFormatTextRoundTrip(t *testing.T) {
+	t.Parallel()
+	info := map[string]FieldInfo{}
+	for _, f := range sampleSpec().Fields {
+		info[f.Info().Key] = f.Info()
+	}
+	stored := []struct{ key, raw string }{
+		{"on", `true`},
+		{"shadow", `false`},
+		{"count", `-4`},
+		{"limit", `5`},
+		{"wait", `"2m0s"`},
+		{"name", `"plain"`},
+		{"name", `"say \"hi\" it's"`},
+		{"name", `"back\\slash \\n"`},
+		{"name", `"line\nbreak\tand tab"`},
+		{"name", `"$HOME * ; ` + "`x`" + ` | &"`},
+		{"name", `"ünï ✓"`},
+		{"note", `""`},
+		{"mode", `"b"`},
+		{"room", `"11"`},
+		{"room", `null`},
+		{"rooms", `["1","2"]`},
+		{"rooms", `[]`},
+		{"role", `null`},
+		{"roles", `["3"]`},
+	}
+	for _, sv := range stored {
+		fi := info[sv.key]
+		text, err := FormatText(fi, json.RawMessage(sv.raw))
+		if err != nil {
+			t.Errorf("%s %s: %v", sv.key, sv.raw, err)
+			continue
+		}
+		again, err := ParseText(fi, text)
+		if err != nil || !sameJSON(t, again, json.RawMessage(sv.raw)) {
+			t.Errorf("%s: %s -> %q -> %s, %v", sv.key, sv.raw, text, again, err)
+		}
+	}
+	for _, raw := range []string{`" padded"`, `"padded "`, `"\npadded"`} {
+		if text, err := FormatText(info["name"], json.RawMessage(raw)); err == nil {
+			t.Errorf("FormatText(%s) = %q, want an error", raw, text)
+		}
+	}
+}
+
+// sameJSON reports whether a and b are the same JSON value, however escaped.
+func sameJSON(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(va, vb)
 }
