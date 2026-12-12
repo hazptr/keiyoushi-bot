@@ -35,6 +35,7 @@ func envSettings() []envSetting {
 		{"shared", "log_member_updates", []string{"LOG_CHANNEL_MEMBER_UPDATES", "LOG_CHANNEL_ID"}},
 		{"shared", "log_mod", []string{"LOG_CHANNEL_MOD", "LOG_CHANNEL_ID"}},
 		{"antispam", "shadow", []string{"SHADOW_MODE"}},
+		{"antispam", "exempt_roles", []string{"ANTISPAM_EXEMPT_ROLE_IDS"}},
 		{"antispam", "honeypot_channel", []string{"HONEYPOT_CHANNEL_ID"}},
 		{"antispam", "honeypot_action", []string{"HONEYPOT_ACTION"}},
 		{"antispam", "honeypot_delete_messages", []string{"HONEYPOT_DELETE_MESSAGES"}},
@@ -96,6 +97,7 @@ func seedAntispam(get func(string) string) (antispam.Settings, error) {
 	d := antispam.DefaultSettings()
 	s := antispam.Settings{
 		Shadow:             r.boolean("SHADOW_MODE", d.Shadow),
+		ExemptRoles:        r.ids("ANTISPAM_EXEMPT_ROLE_IDS"),
 		HoneypotChannel:    r.id("HONEYPOT_CHANNEL_ID"),
 		HoneypotDeleteSpan: r.duration("HONEYPOT_DELETE_MESSAGES", d.HoneypotDeleteSpan),
 		Dup: antispam.DupConfig{

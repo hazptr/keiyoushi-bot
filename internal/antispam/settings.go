@@ -18,11 +18,13 @@ const (
 	keyDuplicateWindow        = "duplicate_window"
 	keyDuplicateMinTextLength = "duplicate_min_text_length"
 	keyDuplicateTimeout       = "duplicate_timeout"
+	keyExemptRoles            = "exempt_roles"
 )
 
 // Settings are anti-spam's settings.
 type Settings struct {
-	Shadow bool // log what would happen, act on nothing
+	Shadow      bool           // log what would happen, act on nothing
+	ExemptRoles []snowflake.ID // members with any of these are skipped like staff
 
 	HoneypotChannel    snowflake.ID
 	HoneypotAction     Action
@@ -40,7 +42,7 @@ const maxTimeout = 28*24*time.Hour - time.Minute
 
 // Validate reports values Discord or the detector can't work with, by setting key.
 func (s Settings) Validate() error {
-	var errs []error
+	errs := core.CheckRoles(keyExemptRoles, s.ExemptRoles)
 	switch {
 	case s.HoneypotDeleteSpan < 0 || s.HoneypotDeleteSpan > 7*24*time.Hour:
 		errs = append(errs, core.FieldError{Field: keyHoneypotDeleteMessages, Msg: "must be between 0 and 168h"})
@@ -91,6 +93,7 @@ func SettingsSpec() settings.Spec[Settings] {
 		Default: DefaultSettings,
 		Fields: []settings.Field[Settings]{
 			settings.Shadow(func(s *Settings) *bool { return &s.Shadow }),
+			settings.ExemptRoles(func(s *Settings) *[]snowflake.ID { return &s.ExemptRoles }),
 			settings.Channel("honeypot_channel", func(s *Settings) *snowflake.ID { return &s.HoneypotChannel }, settings.Opts{
 				Label: "Channel", Help: "Nobody should post here; threads and forum posts under it count too.",
 				Section:      honeypot,

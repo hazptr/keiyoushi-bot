@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/hazptr/kei-kun/internal/core"
+	"github.com/hazptr/kei-kun/internal/discordtest"
 )
 
 func TestOn(t *testing.T) {
@@ -143,6 +146,129 @@ func TestSharedValidate(t *testing.T) {
 				t.Errorf("Validate = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestIsStaff: the owner, Administrators and staff-role members are staff; moderator
+// permissions and other roles (an exempt role included) are not.
+func TestIsStaff(t *testing.T) {
+	t.Parallel()
+	const (
+		owner      = snowflake.ID(10)
+		user       = snowflake.ID(20)
+		staffRole  = snowflake.ID(100)
+		otherStaff = snowflake.ID(101)
+		plainRole  = snowflake.ID(200)
+		exemptRole = snowflake.ID(300)
+	)
+	shared := core.Shared{StaffRoles: []snowflake.ID{staffRole, otherStaff}}
+	plain := discord.PermissionSendMessages | discord.PermissionViewChannel
+	moderator := discord.PermissionManageGuild | discord.PermissionBanMembers | discord.PermissionKickMembers |
+		discord.PermissionModerateMembers | discord.PermissionManageMessages
+	tests := []struct {
+		name   string
+		shared core.Shared
+		m      core.Member
+		want   bool
+	}{
+		{"owner", shared, core.Member{UserID: owner, GuildOwnerID: owner, Permissions: plain}, true},
+		{"owner, no staff roles set", core.Shared{}, core.Member{UserID: owner, GuildOwnerID: owner}, true},
+		{"administrator", core.Shared{}, core.Member{UserID: user, GuildOwnerID: owner, Permissions: discord.PermissionAdministrator}, true},
+		{"staff role", shared, core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{plainRole, otherStaff}, Permissions: plain}, true},
+		{"plain member", shared, core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{plainRole}, Permissions: plain}, false},
+		{"exempt role", shared, core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{exemptRole}, Permissions: plain}, false},
+		{"moderator permissions", shared, core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{plainRole}, Permissions: moderator}, false},
+		{"staff role not configured", core.Shared{}, core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{staffRole}}, false},
+		{"owner unknown", shared, core.Member{}, false},
+	}
+	for _, tt := range tests {
+		if got := tt.shared.IsStaff(tt.m); got != tt.want {
+			t.Errorf("%s: IsStaff = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestMemberFromCache: the owner comes from the cached guild and permissions from the cached
+// roles; a guild or role the cache lacks is an error, so callers don't guess.
+func TestMemberFromCache(t *testing.T) {
+	t.Parallel()
+	const (
+		guild     = snowflake.ID(1)
+		owner     = snowflake.ID(10)
+		user      = snowflake.ID(20)
+		adminRole = snowflake.ID(100)
+		modRole   = snowflake.ID(101)
+		unknown   = snowflake.ID(102)
+	)
+	c := discordtest.Caches()
+	c.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: guild, OwnerID: owner}})
+	c.AddRole(discord.Role{ID: adminRole, GuildID: guild, Permissions: discord.PermissionAdministrator})
+	c.AddRole(discord.Role{ID: modRole, GuildID: guild, Permissions: discord.PermissionBanMembers})
+	tests := []struct {
+		name    string
+		guild   snowflake.ID
+		user    snowflake.ID
+		member  *discord.Member
+		want    core.Member
+		wantErr bool
+	}{
+		{"no member data", guild, user, nil, core.Member{UserID: user, GuildOwnerID: owner}, false},
+		{
+			"admin", guild, user, &discord.Member{RoleIDs: []snowflake.ID{adminRole}},
+			core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{adminRole}, Permissions: discord.PermissionsAll},
+			false,
+		},
+		{
+			"moderator", guild, user, &discord.Member{RoleIDs: []snowflake.ID{modRole}},
+			core.Member{UserID: user, GuildOwnerID: owner, RoleIDs: []snowflake.ID{modRole}, Permissions: discord.PermissionBanMembers},
+			false,
+		},
+		{"guild not cached", 2, user, nil, core.Member{}, true},
+		{"role not cached", guild, user, &discord.Member{RoleIDs: []snowflake.ID{modRole, unknown}}, core.Member{}, true},
+	}
+	for _, tt := range tests {
+		got, err := core.MemberFromCache(c, tt.guild, tt.user, tt.member)
+		if (err != nil) != tt.wantErr || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: MemberFromCache = %+v, %v; want %+v, error %v", tt.name, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+func TestHasAnyRole(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		roles, list []snowflake.ID
+		want        bool
+	}{
+		{[]snowflake.ID{1, 2}, []snowflake.ID{3, 2}, true},
+		{[]snowflake.ID{1}, []snowflake.ID{2}, false},
+		{nil, []snowflake.ID{1}, false},
+		{[]snowflake.ID{1}, nil, false},
+	}
+	for _, tt := range tests {
+		if got := core.HasAnyRole(tt.roles, tt.list); got != tt.want {
+			t.Errorf("HasAnyRole(%v, %v) = %v, want %v", tt.roles, tt.list, got, tt.want)
+		}
+	}
+}
+
+func TestCheckRoles(t *testing.T) {
+	t.Parallel()
+	errs := core.CheckRoles("exempt_roles", []snowflake.ID{1, 0, 1, 2})
+	got := make([]core.FieldError, 0, len(errs))
+	for _, err := range errs {
+		var fe core.FieldError
+		if !errors.As(err, &fe) {
+			t.Fatalf("%v is not a FieldError", err)
+		}
+		got = append(got, fe)
+	}
+	want := []core.FieldError{
+		{Field: "exempt_roles", Msg: "zero role ID"},
+		{Field: "exempt_roles", Msg: "1 listed twice"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("CheckRoles = %v, want %v", got, want)
 	}
 }
 

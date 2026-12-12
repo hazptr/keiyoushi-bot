@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -532,8 +533,10 @@ func TestExemptAuthors(t *testing.T) {
 		{"webhook", func(m *discord.Message) { m.WebhookID = &webhook }},
 		{"system message", func(m *discord.Message) { m.Type = discord.MessageTypeUserJoin }},
 		{"owner", func(m *discord.Message) { m.Author.ID = ownerID }},
+		{"owner, no member data", func(m *discord.Message) { m.Author.ID, m.Member = ownerID, nil }},
 		{"staff role", func(m *discord.Message) { m.Member.RoleIDs = []snowflake.ID{plainRole, staffRole} }},
-		{"staff permission", func(m *discord.Message) { m.Member.RoleIDs = []snowflake.ID{modPermRole} }},
+		{"administrator", func(m *discord.Message) { m.Member.RoleIDs = []snowflake.ID{plainRole, adminRole} }},
+		{"exempt role", func(m *discord.Message) { m.Member.RoleIDs = []snowflake.ID{plainRole, exemptRole} }},
 		{"other guild", func(m *discord.Message) {
 			g := otherGuildID
 			m.GuildID = &g
@@ -562,6 +565,67 @@ func TestExemptAuthors(t *testing.T) {
 			}
 			if n := h.logs.errors(); n != 0 {
 				t.Errorf("%d error logs", n)
+			}
+		})
+	}
+}
+
+// TestCheckedMembers: moderator permissions without a staff role don't make a member staff, and
+// a staff or exempt role that isn't configured exempts nobody.
+func TestCheckedMembers(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		modify func(c *Config)
+		roles  []snowflake.ID
+	}{
+		{"moderator permissions", func(*Config) {}, []snowflake.ID{plainRole, modRole}},
+		{"staff role not configured", func(c *Config) { c.StaffRoles = nil }, []snowflake.ID{staffRole}},
+		{"exempt role not configured", func(c *Config) { c.ExemptRoles = nil }, []snowflake.ID{exemptRole}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := baseConfig()
+			tt.modify(&cfg)
+			h := newHarness(t, cfg)
+			m := message(1, honeypotCh, spamText)
+			m.Member.RoleIDs = tt.roles
+			h.send(m)
+			if got := h.rest.Methods(); !slices.Equal(got, []string{"AddBan", "CreateMessage"}) {
+				t.Errorf("REST calls = %v, want a ban and its alert", got)
+			}
+		})
+	}
+}
+
+// TestCacheMissNotChecked: when the cache lacks the guild or one of the sender's roles, the staff
+// rule can't be applied, so the message isn't checked and a warning is logged.
+func TestCacheMissNotChecked(t *testing.T) {
+	t.Parallel()
+	unknownRole := snowflake.ID(1215000000000000098)
+	tests := []struct {
+		name  string
+		setup func(h *harness, m *discord.Message)
+	}{
+		{"guild not cached", func(h *harness, _ *discord.Message) { h.client.Caches.RemoveGuild(guildID) }},
+		{"role not cached", func(_ *harness, m *discord.Message) { m.Member.RoleIDs = []snowflake.ID{plainRole, unknownRole} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, baseConfig())
+			m := message(1, honeypotCh, spamText)
+			tt.setup(h, &m)
+			h.send(m)
+			if calls := h.rest.Methods(); len(calls) != 0 {
+				t.Errorf("REST calls = %v, want none", calls)
+			}
+			if hits := h.hits(t); len(hits) != 0 {
+				t.Errorf("hits = %+v, want none", hits)
+			}
+			if n := h.logs.count(slog.LevelWarn); n != 1 {
+				t.Errorf("warnings = %d, want 1", n)
 			}
 		})
 	}

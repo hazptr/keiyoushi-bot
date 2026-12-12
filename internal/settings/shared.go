@@ -24,7 +24,7 @@ func SharedSpec() Spec[core.Shared] {
 		Fields: []Field[core.Shared]{
 			Roles("staff_roles", func(s *core.Shared) *[]snowflake.ID { return &s.StaffRoles }, Opts{
 				Label:   "Staff roles",
-				Help:    "Count as staff; anti-spam never acts on staff.",
+				Help:    "Count as staff, besides the server owner and Administrators.",
 				Section: "Staff",
 			}),
 			logChannel("log_messages", func(l *core.LogChannels) *snowflake.ID { return &l.Messages },

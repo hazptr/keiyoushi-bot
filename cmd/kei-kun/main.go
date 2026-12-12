@@ -214,7 +214,13 @@ func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Clie
 	}
 
 	h := host.New(host.Config{GuildID: cfg.GuildID, Intents: intents}, log)
-	st := status.New(version, time.Now(), h, gw)
+	// /status stays up with an invalid shared group: then only the owner and Administrators are
+	// staff, so the problem can still be seen.
+	staffSrc := set.shared.src
+	if staffSrc == nil {
+		staffSrc = core.Fixed(core.Shared{})
+	}
+	st := status.New(version, time.Now(), h, gw, staffSrc, client.Caches)
 	hc := healthcheck.New(cfg.HealthFile, h, gw, time.Now, log)
 	if err := h.Register(append(mods, st, hc)...); err != nil {
 		return nil, nil, fmt.Errorf("register modules: %w", err)

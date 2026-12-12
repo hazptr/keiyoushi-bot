@@ -275,6 +275,21 @@ module:
    (`kei-kun settings`) describes it from there; neither it nor the dashboard page needs further code.
 10. Document the keys in `docs/<feature>.md`; records staff manage get their own table instead.
 
+**Staff and exempt roles.** There is one staff rule for the whole bot, `core.Shared.IsStaff`: the
+guild's owner, members with Administrator and members with a role in `shared.staff_roles`. Never
+write another (no permission-based "moderator" checks in a feature). A feature that acts on members
+(anti-spam now; levels, auto responses and the like later) that should leave some members alone
+gets its own exempt roles, the same way anti-spam does:
+
+- an `ExemptRoles []snowflake.ID` field, listed with `settings.ExemptRoles(...)` (key
+  `exempt_roles`, fixed label and help, default empty);
+- `Validate` starts from `core.CheckRoles("exempt_roles", s.ExemptRoles)` (zero or repeated IDs);
+- at check time the member is skipped when `shared.IsStaff(member)` or
+  `core.HasAnyRole(member.RoleIDs, cfg.ExemptRoles)`. Exempt roles skip only that feature and never
+  make a member staff;
+- if the group has an env seed, a `<FEATURE>_EXEMPT_ROLE_IDS` variable (`ANTISPAM_EXEMPT_ROLE_IDS`),
+  in `envSettings` and `docs/configuration.md`; a group without one gets none.
+
 ```go
 func DefaultSettings() Settings { return Settings{Shadow: true, Reply: "pong"} }
 

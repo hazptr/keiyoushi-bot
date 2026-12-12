@@ -5,7 +5,7 @@ deployment serves one server (`GUILD_ID`); everything about that server is confi
 
 This slice has:
 
-- **Anti-spam** ([docs/antispam.md](docs/antispam.md)). Honeypot channel: a non-staff message there gets the author banned with 1 h of their
+- **Anti-spam** ([docs/antispam.md](docs/antispam.md)). Honeypot channel: a message there from anyone but staff and exempt roles gets the author banned with 1 h of their
   messages deleted (or softbanned). Each hit is recorded and posted to the mod log with its content.
   Cross-channel duplicates: the same normalised text or the same attachment posted in 3 or more channels
   within 30 s gets the author timed out, every copy deleted and the mods alerted.
@@ -16,8 +16,8 @@ This slice has:
   no action. Run it this way first to see what it would do.
 - `/status` shows the uptime, gateway latency and a line per module (anti-spam's mode, the cached
   message count, queued log posts and failed messages, events handled and failed), only to the member who runs
-  it. By default only members with Manage Messages can use it; *Server Settings → Integrations* can
-  change who may.
+  it. Only staff can use it (the server owner, Administrators and `STAFF_ROLE_IDS`); others get a
+  refusal.
 
 Mod commands, tags, auto responses, sticky messages and levels come in later slices. Their tables are
 already in the schema.
@@ -50,9 +50,9 @@ already in the schema.
 ## Configuration
 
 Copy `.env.example` to `.env` and fill it in. You need at least `DISCORD_TOKEN`, `GUILD_ID` and
-`POSTGRES_PASSWORD`, plus the log channels, `STAFF_ROLE_IDS` and
-`HONEYPOT_CHANNEL_ID` for the features to do anything. To get IDs, turn on Developer Mode in Discord and
-right-click → Copy ID. Every variable, its default and its limits: [docs/configuration.md](docs/configuration.md).
+`POSTGRES_PASSWORD`, plus the log channels and `HONEYPOT_CHANNEL_ID` for the features to do anything.
+The server owner and members with Administrator are staff; add your moderator roles to
+`STAFF_ROLE_IDS`. To get IDs, turn on Developer Mode in Discord and right-click → Copy ID. Every variable, its default and its limits: [docs/configuration.md](docs/configuration.md).
 
 The settings (staff roles, log channels, anti-spam and logging) live in the database. Their variables
 in `.env` only seed it on the first start; after that the stored values win, a variable that differs is

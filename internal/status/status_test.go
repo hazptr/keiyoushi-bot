@@ -10,8 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/discordtest"
@@ -113,15 +116,30 @@ type fixedLatency time.Duration
 
 func (l fixedLatency) Latency() time.Duration { return time.Duration(l) }
 
-// TestSlash runs /status through a host: it defers, then edits in the embed.
-func TestSlash(t *testing.T) {
-	t.Parallel()
+// IDs of the /status tests' guild members and roles.
+const (
+	ownerID   = snowflake.ID(1215000000000000010)
+	userID    = snowflake.ID(1215000000000000020)
+	staffRole = snowflake.ID(1215000000000000030)
+	modRole   = snowflake.ID(1215000000000000031) // Manage Messages, not a staff role
+	plainRole = snowflake.ID(1215000000000000032)
+	adminRole = snowflake.ID(1215000000000000033)
+)
+
+// slashHost builds the module on a host, with the guild and its roles cached.
+func slashHost(t *testing.T, rows fixedHealth) (*host.Host, *discordtest.Rest, *bot.Client) {
+	t.Helper()
 	r := &discordtest.Rest{}
 	c := discordtest.Client(r)
-	rows := fixedHealth{{Module: "modlog"}}
+	c.Caches.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: discordtest.GuildID, OwnerID: ownerID}})
+	c.Caches.AddRole(discord.Role{ID: staffRole, GuildID: discordtest.GuildID, Permissions: discord.PermissionSendMessages})
+	c.Caches.AddRole(discord.Role{ID: modRole, GuildID: discordtest.GuildID, Permissions: discord.PermissionManageMessages})
+	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: discordtest.GuildID, Permissions: discord.PermissionSendMessages})
+	c.Caches.AddRole(discord.Role{ID: adminRole, GuildID: discordtest.GuildID, Permissions: discord.PermissionAdministrator})
 	h := host.New(host.Config{GuildID: discordtest.GuildID, Intents: gateway.IntentGuilds, Inline: true},
 		slog.New(slog.DiscardHandler))
-	m := New("v1", started(), rows, fixedLatency(5*time.Millisecond))
+	shared := core.Fixed(core.Shared{StaffRoles: []snowflake.ID{staffRole}})
+	m := New("v1", started(), rows, fixedLatency(5*time.Millisecond), shared, c.Caches)
 	if err := h.Register(m); err != nil {
 		t.Fatal(err)
 	}
@@ -133,12 +151,35 @@ func TestSlash(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if cmds := h.Commands(); len(cmds) != 1 || cmds[0].CommandName() != "status" {
-		t.Errorf("commands = %+v", cmds)
+	return h, r, c
+}
+
+// slashBy is /status run by user with roles; its member permissions (channel-level, as Discord
+// sends them) include Manage Messages, so only the cached roles may decide.
+func slashBy(c *bot.Client, user snowflake.ID, roles ...snowflake.ID) (*events.InteractionCreate, *discordtest.Responses) {
+	ids := make([]string, len(roles))
+	for i, r := range roles {
+		ids[i] = fmt.Sprintf("%q", r.String())
+	}
+	return discordtest.Slash(c, fmt.Sprintf(`{"type":2,"id":"1","application_id":"2","token":"t","guild_id":"%d",
+		"member":{"user":{"id":"%d","username":"someone"},"roles":[%s],"permissions":"8192"},
+		"data":{"type":1,"id":"4","name":"status"}}`, discordtest.GuildID, user, strings.Join(ids, ",")))
+}
+
+// TestSlash runs /status through a host: for staff it defers, then edits in the embed.
+func TestSlash(t *testing.T) {
+	t.Parallel()
+	rows := fixedHealth{{Module: "modlog"}}
+	h, r, c := slashHost(t, rows)
+	cmds := h.Commands()
+	if len(cmds) != 1 || cmds[0].CommandName() != "status" {
+		t.Fatalf("commands = %+v", cmds)
+	}
+	if sc, ok := cmds[0].(discord.SlashCommandCreate); !ok || !sc.DefaultMemberPermissions.IsZero() {
+		t.Errorf("command %+v: want no Discord-side permission gate", cmds[0])
 	}
 
-	ev, got := discordtest.Slash(c, fmt.Sprintf(`{"type":2,"id":"1","application_id":"2","token":"t","guild_id":"%d",
-		"data":{"type":1,"id":"4","name":"status"}}`, discordtest.GuildID))
+	ev, got := slashBy(c, userID, plainRole, staffRole)
 	h.OnEvent(ev)
 
 	resp := got.All()
@@ -155,5 +196,53 @@ func TestSlash(t *testing.T) {
 	want := Embed("v1", started(), 5*time.Millisecond, rows)
 	if e := (*edits[0].Embeds)[0]; !reflect.DeepEqual(e, want) {
 		t.Errorf("embed:\n got %+v\nwant %+v", e, want)
+	}
+}
+
+// TestSlashStaffOnly: /status follows the staff rule. Manage Messages without a staff role is
+// refused; a cache that can't answer the rule refuses too, through the host's error reply.
+func TestSlashStaffOnly(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		user    snowflake.ID
+		roles   []snowflake.ID
+		allowed bool
+		failed  bool // the host's error reply
+	}{
+		{name: "staff role without Manage Messages", user: userID, roles: []snowflake.ID{staffRole}, allowed: true},
+		{name: "owner", user: ownerID, allowed: true},
+		{name: "administrator", user: userID, roles: []snowflake.ID{adminRole}, allowed: true},
+		{name: "Manage Messages without a staff role", user: userID, roles: []snowflake.ID{modRole}},
+		{name: "plain member", user: userID, roles: []snowflake.ID{plainRole}},
+		{name: "role not cached", user: userID, roles: []snowflake.ID{staffRole, 1215000000000000099}, failed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h, r, c := slashHost(t, fixedHealth{{Module: "modlog"}})
+			ev, got := slashBy(c, tt.user, tt.roles...)
+			h.OnEvent(ev)
+			resp := got.All()
+			if len(resp) != 1 {
+				t.Fatalf("responses = %+v, want one", resp)
+			}
+			if tt.allowed {
+				if resp[0].Type != discord.InteractionResponseTypeDeferredCreateMessage || len(r.Edits()) != 1 {
+					t.Errorf("responses = %+v, edits = %d; want the status", resp, len(r.Edits()))
+				}
+				return
+			}
+			mc, ok := resp[0].Data.(discord.MessageCreate)
+			if resp[0].Type != discord.InteractionResponseTypeCreateMessage || !ok || mc.Flags&discord.MessageFlagEphemeral == 0 {
+				t.Fatalf("response %+v, want an ephemeral message", resp[0])
+			}
+			if refused := mc.Content == "Only staff can use this command."; refused == tt.failed {
+				t.Errorf("content = %q, failed = %v", mc.Content, tt.failed)
+			}
+			if len(r.Edits()) != 0 {
+				t.Errorf("edits = %+v, want none", r.Edits())
+			}
+		})
 	}
 }

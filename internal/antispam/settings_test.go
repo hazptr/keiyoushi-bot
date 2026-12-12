@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disgoorg/snowflake/v2"
+
 	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/settings"
 )
@@ -48,6 +50,9 @@ func TestSettingsValidate(t *testing.T) {
 		{"shortest timeout", func(s *Settings) { s.DupTimeout = time.Second }, ""},
 		{"longest timeout", func(s *Settings) { s.DupTimeout = 28*24*time.Hour - time.Minute }, ""},
 		{"timeout of 28 days", func(s *Settings) { s.DupTimeout = 28 * 24 * time.Hour }, "duplicate_timeout"},
+		{"exempt roles", func(s *Settings) { s.ExemptRoles = []snowflake.ID{1, 2} }, ""},
+		{"zero exempt role", func(s *Settings) { s.ExemptRoles = []snowflake.ID{0} }, "exempt_roles"},
+		{"repeated exempt role", func(s *Settings) { s.ExemptRoles = []snowflake.ID{1, 1} }, "exempt_roles"},
 	}
 	keys := specKeys()
 	for _, tt := range tests {
@@ -91,6 +96,7 @@ func TestSettingsSpec(t *testing.T) {
 	}
 	want := []settings.FieldInfo{
 		{Key: "shadow", Kind: settings.KindBool, Shadow: true},
+		{Key: "exempt_roles", Kind: settings.KindRoles, Optional: true},
 		{Key: "honeypot_channel", Kind: settings.KindChannel, Optional: true},
 		{Key: "honeypot_action", Kind: settings.KindEnum, Choices: []settings.Choice{{Value: "ban", Label: "Ban"}, {Value: "softban", Label: "Softban"}}},
 		{Key: "honeypot_delete_messages", Kind: settings.KindDuration},

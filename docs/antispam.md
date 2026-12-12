@@ -30,12 +30,19 @@ exceptions:
 It skips a message entirely, with neither check, when the sender is:
 
 - a bot, a webhook, or Discord's system user, or the message is a system message (joins, boosts, pins…);
-- the server owner (from the guild cache);
-- **staff**: holds a role in `STAFF_ROLE_IDS`, or their **server-wide** permissions (from the cached
-  roles) include any of Administrator, Manage Server, Ban Members, Kick Members, Moderate Members, Manage
-  Messages. Channel permission overwrites are not looked at: a helper who gets Manage Messages only in
-  some channels is not staff. Give such roles a place in `STAFF_ROLE_IDS`, or anti-spam will act on
-  them like on anyone else.
+- **staff**, by the bot's one staff rule ([configuration.md](configuration.md#staff)): the server
+  owner (from the guild cache), a member whose server-wide permissions (from the cached roles)
+  include Administrator, or one with a role in `shared.staff_roles`. Moderator permissions alone
+  (Manage Server, Ban, Kick or Moderate Members, Manage Messages) don't make a member staff, so
+  anti-spam acts on a moderator without a staff role like on anyone else: give moderators a staff
+  role;
+- **exempt**: holds a role in anti-spam's `exempt_roles` (`ANTISPAM_EXEMPT_ROLE_IDS`). Use it for
+  members anti-spam should leave alone who aren't staff, such as trusted regulars.
+
+If the guild or one of the sender's roles isn't in the cache, anti-spam can't apply the staff rule:
+the message is not checked and a warning is logged (`sender's roles not cached, not checked`), as
+for a user-installed app whose member can't be fetched. Bots, webhooks and system messages are
+skipped before that.
 
 A message in the honeypot channel goes only to the honeypot check, never to the duplicate detector.
 
@@ -127,7 +134,7 @@ affected by shadow mode.
 
 `HONEYPOT_CHANNEL_ID`, `HONEYPOT_ACTION`, `HONEYPOT_DELETE_MESSAGES`, `DUPLICATE_CHANNELS`,
 `DUPLICATE_WINDOW`, `DUPLICATE_MIN_TEXT_LENGTH`, `DUPLICATE_TIMEOUT`, `ANTISPAM_ALERT_ROLE_ID`,
-`STAFF_ROLE_IDS`, `SHADOW_MODE`; alerts go to `LOG_CHANNEL_MOD` (or `LOG_CHANNEL_ID`). These variables
+`ANTISPAM_EXEMPT_ROLE_IDS`, `STAFF_ROLE_IDS`, `SHADOW_MODE`; alerts go to `LOG_CHANNEL_MOD` (or `LOG_CHANNEL_ID`). These variables
 seed the `antispam` and `shared` settings groups on the first start; after that the database holds
 them. Details and limits: [configuration.md](configuration.md).
 

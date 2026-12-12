@@ -33,8 +33,10 @@ const (
 	ownerID      = snowflake.ID(1215000000000000010)
 	userID       = snowflake.ID(1215000000000000020)
 	staffRole    = snowflake.ID(1215000000000000030)
-	modPermRole  = snowflake.ID(1215000000000000031) // grants Manage Messages
+	modRole      = snowflake.ID(1215000000000000031) // moderator permissions, not a staff role
 	plainRole    = snowflake.ID(1215000000000000032)
+	adminRole    = snowflake.ID(1215000000000000033) // grants Administrator
+	exemptRole   = snowflake.ID(1215000000000000034) // anti-spam exempt, not staff
 	honeypotCh   = snowflake.ID(1215000000000000040)
 	chanA        = snowflake.ID(1215000000000000041)
 	chanB        = snowflake.ID(1215000000000000042)
@@ -59,9 +61,10 @@ func clock() time.Time { return time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC) }
 // Config is the tests' view of what configures the module: newHarness splits it into the
 // module's Settings, the shared settings and the host's guild.
 type Config struct {
-	GuildID    snowflake.ID
-	Shadow     bool
-	StaffRoles []snowflake.ID
+	GuildID     snowflake.ID
+	Shadow      bool
+	StaffRoles  []snowflake.ID
+	ExemptRoles []snowflake.ID
 
 	HoneypotChannel    snowflake.ID
 	HoneypotAction     Action
@@ -78,6 +81,7 @@ func baseConfig() Config {
 	return Config{
 		GuildID:            guildID,
 		StaffRoles:         []snowflake.ID{staffRole},
+		ExemptRoles:        []snowflake.ID{exemptRole},
 		HoneypotChannel:    honeypotCh,
 		HoneypotAction:     ActionBan,
 		HoneypotDeleteSpan: 24 * time.Hour,
@@ -131,14 +135,18 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 	c := discordtest.Client(r)
 	c.Caches.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: guildID, OwnerID: ownerID}})
 	c.Caches.AddRole(discord.Role{ID: staffRole, GuildID: guildID})
-	c.Caches.AddRole(discord.Role{ID: modPermRole, GuildID: guildID, Permissions: discord.PermissionManageMessages})
+	c.Caches.AddRole(discord.Role{ID: modRole, GuildID: guildID, Permissions: discord.PermissionManageGuild |
+		discord.PermissionBanMembers | discord.PermissionKickMembers | discord.PermissionModerateMembers |
+		discord.PermissionManageMessages})
+	c.Caches.AddRole(discord.Role{ID: adminRole, GuildID: guildID, Permissions: discord.PermissionAdministrator})
+	c.Caches.AddRole(discord.Role{ID: exemptRole, GuildID: guildID})
 	c.Caches.AddRole(discord.Role{ID: plainRole, GuildID: guildID, Permissions: discord.PermissionSendMessages})
 	logs := &logRecorder{}
 	log := slog.New(logs)
 	tc := &testClock{t: clock()}
 	posts := logpost.New(r, tc.now, log)
 	settings := Settings{
-		Shadow:          cfg.Shadow,
+		Shadow: cfg.Shadow, ExemptRoles: cfg.ExemptRoles,
 		HoneypotChannel: cfg.HoneypotChannel, HoneypotAction: cfg.HoneypotAction, HoneypotDeleteSpan: cfg.HoneypotDeleteSpan,
 		Dup: cfg.Dup, DupMinTextLen: cfg.DupMinTextLen, DupTimeout: cfg.DupTimeout, AlertRoleID: cfg.AlertRoleID,
 	}

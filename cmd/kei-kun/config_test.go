@@ -244,6 +244,9 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"honeypot channel above the ID range", map[string]string{"HONEYPOT_CHANNEL_ID": "9223372036854775808"}, "HONEYPOT_CHANNEL_ID"},
 		{"staff role above the ID range", map[string]string{"STAFF_ROLE_IDS": "1 18446744073709551615"}, "STAFF_ROLE_IDS"},
 		{"repeated staff role", map[string]string{"STAFF_ROLE_IDS": "1, 1"}, "staff_roles"},
+		{"bad entry in exempt roles", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "1, mods"}, "ANTISPAM_EXEMPT_ROLE_IDS"},
+		{"zero exempt role", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "0"}, "ANTISPAM_EXEMPT_ROLE_IDS"},
+		{"repeated exempt role", map[string]string{"ANTISPAM_EXEMPT_ROLE_IDS": "2 2"}, "exempt_roles"},
 	}
 	for _, c := range cases {
 		m := base()

@@ -146,7 +146,18 @@ that doesn't decode is shown as its stored JSON (`"kick"`), as is a key no setti
 
 | Variable | Setting | Default | Description |
 |---|---|---|---|
-| `STAFF_ROLE_IDS` | `shared` `staff_roles` | none | Roles whose members count as staff. Members with Administrator, Manage Server, Ban Members, Kick Members, Moderate Members or Manage Messages server-wide count as staff without one; those permissions granted only in some channels (overwrites) don't, so list such helper roles here. Anti-spam never acts on staff. A zero or repeated ID is an error. |
+| `STAFF_ROLE_IDS` | `shared` `staff_roles` | none | Roles whose members count as staff. A zero or repeated ID is an error. |
+
+Staff are the server owner, members with Administrator, and members with a role in `staff_roles`;
+nothing else makes a member staff. With no staff roles set, only the owner and Administrators are
+staff. Moderator permissions (Manage Server, Ban, Kick or Moderate Members, Manage Messages) don't
+count: give moderators a staff role. Every feature uses this one rule (`core.Shared.IsStaff`):
+anti-spam never acts on staff, and only staff can use `/status`. While the stored `shared` group is
+invalid, `/status` still answers the owner and Administrators.
+
+Features that act on members also have their own `exempt_roles` setting: members with any of those
+roles are skipped by that feature the way staff are, but they aren't staff anywhere else (anti-spam:
+`ANTISPAM_EXEMPT_ROLE_IDS` below).
 
 ## Log channels
 
@@ -162,6 +173,12 @@ neither is not logged. See [logging.md](logging.md).
 | `LOG_CHANNEL_MOD` | `shared` `log_mod` | `LOG_CHANNEL_ID` | Bans, unbans, kicks and timeouts from the audit log, and anti-spam alerts. |
 | `LOG_IGNORED_CHANNEL_IDS` | `modlog` `ignored_channels` | none | Channels whose message edits and deletes are not logged, and whose messages aren't cached. The log channels themselves are always ignored. |
 | `MESSAGE_CACHE_TTL` | `modlog` `message_cache_ttl` | `168h` | How long message content stays in the cache that delete and edit logs read from ([logging.md](logging.md#message-cache)). Must be above `0`. |
+
+## Anti-spam
+
+| Variable | Setting | Default | Valid | Description |
+|---|---|---|---|---|
+| `ANTISPAM_EXEMPT_ROLE_IDS` | `antispam` `exempt_roles` | none | ID list | Members with any of these roles are never checked by anti-spam, like staff, without being staff. A zero or repeated ID is an error. |
 
 ## Anti-spam: honeypot
 

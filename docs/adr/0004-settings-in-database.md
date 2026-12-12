@@ -523,3 +523,10 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   no settings yet: start the bot once" for every command. The CLI reads only `GUILD_ID` and
   `DATABASE_URL` and doesn't migrate. Exit status 0 done, 1 failed or refused, 2 usage or no such
   group, as `healthcheck`'s; an unknown command now goes to stderr.
+- 2026-12-12, `generic-staff`: **One staff rule.** Staff are the guild's owner, members with
+  Administrator and members with a role in `shared.staff_roles` (default empty), for every module
+  and the dashboard alike (decision 2 becomes the rule everywhere): `core.Shared.IsStaff`. Anti-spam's
+  own rule, which also counted Manage Server, Ban, Kick, Moderate Members and Manage Messages, is
+  gone; moderators need a staff role. **Exempt roles** are per feature: an `exempt_roles` key
+  (`settings.ExemptRoles`, checked with `core.CheckRoles`) whose members that feature skips like
+  staff, without making them staff; anti-spam has the first (`ANTISPAM_EXEMPT_ROLE_IDS` seeds it).

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 )
 
@@ -35,7 +34,7 @@ func TestParseHoneypotAction(t *testing.T) {
 	}
 }
 
-func TestAuthorExempt(t *testing.T) {
+func TestAuthorSkipped(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -46,42 +45,11 @@ func TestAuthorExempt(t *testing.T) {
 		{"bot", Author{Bot: true}, true},
 		{"system", Author{System: true}, true},
 		{"staff", Author{Staff: true}, true},
-		{"owner", Author{IsOwner: true}, true},
+		{"exempt role", Author{Exempt: true}, true},
 	}
 	for _, c := range cases {
-		if got := c.author.Exempt(); got != c.want {
-			t.Errorf("%s: Exempt() = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestIsStaff(t *testing.T) {
-	t.Parallel()
-	staffRoles := []snowflake.ID{100, 101}
-	plain := discord.PermissionSendMessages | discord.PermissionAttachFiles | discord.PermissionViewChannel
-	cases := []struct {
-		name       string
-		roles      []snowflake.ID
-		staffRoles []snowflake.ID
-		perms      discord.Permissions
-		want       bool
-	}{
-		{"staff role", []snowflake.ID{5, 101}, staffRoles, 0, true},
-		{"plain member", []snowflake.ID{5}, staffRoles, plain, false},
-		{"no roles, no perms", nil, staffRoles, 0, false},
-		{"no staff roles configured", []snowflake.ID{100}, nil, plain, false},
-		{"administrator", nil, nil, discord.PermissionAdministrator, true},
-		{"manage server", nil, nil, discord.PermissionManageGuild, true},
-		{"ban members", nil, nil, discord.PermissionBanMembers, true},
-		{"kick members", nil, nil, discord.PermissionKickMembers, true},
-		{"moderate members", nil, nil, discord.PermissionModerateMembers, true},
-		{"manage messages", nil, nil, discord.PermissionManageMessages, true},
-		{"manage channels is not staff", nil, nil, discord.PermissionManageChannels, false},
-		{"manage roles is not staff", nil, nil, discord.PermissionManageRoles, false},
-	}
-	for _, c := range cases {
-		if got := IsStaff(c.roles, c.staffRoles, c.perms); got != c.want {
-			t.Errorf("%s: IsStaff = %v, want %v", c.name, got, c.want)
+		if got := c.author.Skipped(); got != c.want {
+			t.Errorf("%s: Skipped() = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -105,7 +73,7 @@ func TestHoneypotDecision(t *testing.T) {
 		{"staff exempt", pot, pot, Author{Staff: true}, ActionBan, ActionNone},
 		{"bot exempt", pot, pot, Author{Bot: true}, ActionBan, ActionNone},
 		{"system exempt", pot, pot, Author{System: true}, ActionBan, ActionNone},
-		{"owner exempt", pot, pot, Author{IsOwner: true}, ActionBan, ActionNone},
+		{"exempt role", pot, pot, Author{Exempt: true}, ActionBan, ActionNone},
 	}
 	for _, c := range cases {
 		if got := HoneypotDecision(c.pot, c.channel, c.author, c.action); got != c.want {

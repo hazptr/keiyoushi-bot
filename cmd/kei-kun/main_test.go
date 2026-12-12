@@ -182,6 +182,7 @@ func TestModulesThroughHost(t *testing.T) {
 	}
 	r := &discordtest.Rest{}
 	c := discordtest.Client(r)
+	c.Caches.AddGuild(discord.CacheGuild{Guild: discord.Guild{ID: discordtest.GuildID}}) // the staff check needs it
 	logs := &errorCounter{}
 	cfg.HealthFile = filepath.Join(t.TempDir(), "health.json")
 	pool := testdb.Pool(t)

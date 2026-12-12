@@ -11,7 +11,6 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
-	"github.com/disgoorg/omit"
 
 	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/discordfmt"
@@ -39,33 +38,51 @@ type Module struct {
 	started time.Time
 	health  healthReader
 	gateway latency
+	shared  core.Source[core.Shared]
+	caches  core.MemberCache
 }
 
 var _ core.Commander = (*Module)(nil)
 
-// New returns the module for the bot's version, started at started.
-func New(version string, started time.Time, h healthReader, gw latency) *Module {
-	return &Module{version: version, started: started, health: h, gateway: gw}
+// New returns the module for the bot's version, started at started. shared and caches answer
+// the staff rule (core.Shared.IsStaff, core.MemberFromCache).
+func New(version string, started time.Time, h healthReader, gw latency, shared core.Source[core.Shared],
+	caches core.MemberCache,
+) *Module {
+	return &Module{version: version, started: started, health: h, gateway: gw, shared: shared, caches: caches}
 }
 
 // Name implements core.Module.
 func (m *Module) Name() string { return "status" }
 
-// Commands implements core.Commander: /status, for staff.
+// Commands implements core.Commander: /status. Discord shows it to everyone in the guild; the
+// handler answers staff only (core.Shared.IsStaff).
 func (m *Module) Commands() []core.Command {
 	return []core.Command{{
 		Create: discord.SlashCommandCreate{
-			Name:                     "status",
-			Description:              "Show the bot's status",
-			DefaultMemberPermissions: omit.NewPtr(discord.PermissionManageMessages),
-			Contexts:                 []discord.InteractionContextType{discord.InteractionContextTypeGuild},
+			Name:        "status",
+			Description: "Show the bot's status",
+			Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
 		},
 		Mount: func(r handler.Router) { r.SlashCommand("/status", m.slash) },
 	}}
 }
 
-// slash defers first: the health report asks every Reporter, each allowed 2 s.
+// slash answers staff only; anyone else gets an ephemeral refusal. For staff it defers first:
+// the health report asks every Reporter, each allowed 2 s. A member the cache can't answer the
+// staff rule for is an error (the host answers it), never let through.
 func (m *Module) slash(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	staff, err := m.isStaff(e)
+	if err != nil {
+		return err
+	}
+	if !staff {
+		if err := e.CreateMessage(discord.NewMessageCreate().
+			WithContent("Only staff can use this command.").WithEphemeral(true)); err != nil {
+			return fmt.Errorf("refuse /status: %w", err)
+		}
+		return nil
+	}
 	if err := e.DeferCreateMessage(true); err != nil {
 		return fmt.Errorf("defer /status: %w", err)
 	}
@@ -74,6 +91,19 @@ func (m *Module) slash(_ discord.SlashCommandInteractionData, e *handler.Command
 		return fmt.Errorf("answer /status: %w", err)
 	}
 	return nil
+}
+
+// isStaff applies the staff rule to the member who ran the command.
+func (m *Module) isStaff(e *handler.CommandEvent) (bool, error) {
+	guildID, member := e.GuildID(), e.Member()
+	if guildID == nil || member == nil {
+		return false, nil
+	}
+	mem, err := core.MemberFromCache(m.caches, *guildID, member.User.ID, &member.Member)
+	if err != nil {
+		return false, fmt.Errorf("/status staff check: %w", err)
+	}
+	return m.shared.Current().IsStaff(mem), nil
 }
 
 // Embed builds the status embed: version, uptime, gateway ping, then a field per health row,

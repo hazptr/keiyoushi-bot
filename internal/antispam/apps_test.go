@@ -71,7 +71,7 @@ func TestUserInstalledApps(t *testing.T) {
 			name: "uncached, not staff", by: clicker, owners: userInstalled(), fetched: member(plainRole),
 			wantCalls: append([]string{"GetMember"}, banned...),
 		},
-		{name: "uncached staff", by: userID, owners: userInstalled(), fetched: member(modPermRole), wantCalls: []string{"GetMember"}},
+		{name: "uncached staff", by: userID, owners: userInstalled(), fetched: member(adminRole), wantCalls: []string{"GetMember"}},
 		{name: "uncached, fetch fails", by: userID, owners: userInstalled(), wantCalls: []string{"GetMember"}, wantWarns: 1},
 		{name: "guild-installed", by: userID, owners: owners{discord.ApplicationIntegrationTypeGuildInstall: guildID}},
 		{

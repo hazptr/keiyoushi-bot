@@ -35,15 +35,14 @@ type discordREST interface {
 	GetMember(guildID, userID snowflake.ID, opts ...rest.RequestOpt) (*discord.Member, error)
 }
 
-// guildCache answers the staff check and the honeypot's threads (the client's caches). Guild
-// owner, role permissions and a thread's parent aren't changed by the events anti-spam handles,
-// so reading them later is safe. Member is read only for a user-installed app's message, which
+// guildCache answers the staff check (core.MemberFromCache) and the honeypot's threads (the
+// client's caches). Guild owner, role permissions and a thread's parent aren't changed by the
+// events anti-spam handles, so reading them later is safe. Member is read only for a user-installed app's message, which
 // carries no member: the member's roles as they are when the message is handled (fetched when
 // the cache lacks them).
 type guildCache interface {
-	Guild(guildID snowflake.ID) (discord.CacheGuild, bool)
+	core.MemberCache
 	Member(guildID, userID snowflake.ID) (discord.Member, bool)
-	MemberPermissions(member discord.Member) discord.Permissions
 	GuildThread(channelID snowflake.ID) (discord.GuildThread, bool)
 }
 
@@ -147,8 +146,14 @@ func (s *Module) check(ctx context.Context, cfg Settings, e *events.GuildMessage
 			slog.Uint64("user", uint64(who.User.ID)), slog.Any("err", err))
 		return false, nil
 	}
-	author := s.author(e.GuildID, e.Message, who, shared.StaffRoles)
-	if author.Exempt() {
+	author, err := s.author(e.GuildID, e.Message, who, shared, cfg.ExemptRoles)
+	if err != nil {
+		// Without the guild's owner or the member's roles, staff can't be told apart either.
+		s.log.WarnContext(ctx, "sender's roles not cached, not checked", slog.Uint64("message", uint64(e.MessageID)),
+			slog.Uint64("user", uint64(who.User.ID)), slog.Any("err", err))
+		return false, nil
+	}
+	if author.Skipped() {
 		return false, nil
 	}
 	if act := HoneypotDecision(cfg.HoneypotChannel, s.honeypotScope(e.ChannelID), author, cfg.HoneypotAction); act != ActionNone {
@@ -271,25 +276,25 @@ func attachmentInfo(a *discord.Attachment) AttachmentInfo {
 	return info
 }
 
-func (s *Module) author(guildID snowflake.ID, m discord.Message, who sender, staffRoles []snowflake.ID) Author {
+// author describes who for the checks: staff by the bot's staff rule, exempt by anti-spam's
+// exempt roles. An error means the cache can't answer the staff rule for a member who isn't
+// skipped anyway (bots, system messages).
+func (s *Module) author(guildID snowflake.ID, m discord.Message, who sender, shared core.Shared,
+	exemptRoles []snowflake.ID,
+) (Author, error) {
 	a := Author{
 		Bot:    who.User.Bot || who.User.System || (who.App == 0 && m.WebhookID != nil),
 		System: m.Type.System(),
 	}
-	if g, ok := s.caches.Guild(guildID); ok && g.OwnerID == who.User.ID {
-		a.IsOwner = true
+	if a.Skipped() {
+		return a, nil
 	}
-	var roles []snowflake.ID
-	var perms discord.Permissions
-	if who.Member != nil {
-		member := *who.Member
-		member.User = who.User
-		member.GuildID = guildID
-		roles = member.RoleIDs
-		perms = s.caches.MemberPermissions(member)
+	mem, err := core.MemberFromCache(s.caches, guildID, who.User.ID, who.Member)
+	if err != nil {
+		return Author{}, fmt.Errorf("staff check of %d: %w", who.User.ID, err)
 	}
-	a.Staff = IsStaff(roles, staffRoles, perms)
-	return a
+	a.Staff, a.Exempt = shared.IsStaff(mem), core.HasAnyRole(mem.RoleIDs, exemptRoles)
+	return a, nil
 }
 
 func hitAttachments(atts []discord.Attachment) []hitAttachment {

@@ -104,7 +104,7 @@ func TestSeedEquivalence(t *testing.T) {
 	t.Parallel()
 	asDefault, mlDefault := antispam.DefaultSettings(), modlog.DefaultSettings()
 	full := antispam.Settings{
-		Shadow: false, HoneypotChannel: 40, HoneypotAction: antispam.ActionSoftban, HoneypotDeleteSpan: 2 * time.Hour,
+		Shadow: false, ExemptRoles: []snowflake.ID{42, 43}, HoneypotChannel: 40, HoneypotAction: antispam.ActionSoftban, HoneypotDeleteSpan: 2 * time.Hour,
 		Dup: antispam.DupConfig{Channels: 4, Window: time.Minute}, DupMinTextLen: 5, DupTimeout: 90 * time.Minute,
 		AlertRoleID: 41,
 	}
@@ -130,7 +130,8 @@ func TestSeedEquivalence(t *testing.T) {
 				"LOG_CHANNEL_MEMBER_UPDATES": "22", "LOG_CHANNEL_MOD": "23", "SHADOW_MODE": "0", "HONEYPOT_CHANNEL_ID": "40",
 				"HONEYPOT_ACTION": "SOFTBAN", "HONEYPOT_DELETE_MESSAGES": "2h", "DUPLICATE_CHANNELS": "4",
 				"DUPLICATE_WINDOW": "60s", "DUPLICATE_MIN_TEXT_LENGTH": "5", "DUPLICATE_TIMEOUT": "90m",
-				"ANTISPAM_ALERT_ROLE_ID": "41", "LOG_IGNORED_CHANNEL_IDS": "30 31", "MESSAGE_CACHE_TTL": "24h",
+				"ANTISPAM_ALERT_ROLE_ID": "41", "ANTISPAM_EXEMPT_ROLE_IDS": "42, 43", "LOG_IGNORED_CHANNEL_IDS": "30 31",
+				"MESSAGE_CACHE_TTL": "24h",
 			},
 			core.Shared{StaffRoles: []snowflake.ID{10}, Logs: core.LogChannels{Messages: 20, Members: 21, MemberUpdates: 22, Mod: 23}},
 			full,
@@ -215,7 +216,8 @@ func TestEnvVariablesSetTheirKeys(t *testing.T) {
 		"LOG_CHANNEL_MEMBER_UPDATES": "5", "LOG_CHANNEL_MOD": "5", "SHADOW_MODE": "false", "HONEYPOT_CHANNEL_ID": "5",
 		"HONEYPOT_ACTION": "softban", "HONEYPOT_DELETE_MESSAGES": "2h", "DUPLICATE_CHANNELS": "4",
 		"DUPLICATE_WINDOW": "1m", "DUPLICATE_MIN_TEXT_LENGTH": "5", "DUPLICATE_TIMEOUT": "2h",
-		"ANTISPAM_ALERT_ROLE_ID": "5", "LOG_IGNORED_CHANNEL_IDS": "5", "MESSAGE_CACHE_TTL": "24h",
+		"ANTISPAM_ALERT_ROLE_ID": "5", "ANTISPAM_EXEMPT_ROLE_IDS": "5", "LOG_IGNORED_CHANNEL_IDS": "5",
+		"MESSAGE_CACHE_TTL": "24h",
 	}
 	want := map[string][]string{ // variable -> "group key", spec order
 		"STAFF_ROLE_IDS":             {"shared staff_roles"},
@@ -225,6 +227,7 @@ func TestEnvVariablesSetTheirKeys(t *testing.T) {
 		"LOG_CHANNEL_MEMBER_UPDATES": {"shared log_member_updates"},
 		"LOG_CHANNEL_MOD":            {"shared log_mod"},
 		"SHADOW_MODE":                {"antispam shadow"},
+		"ANTISPAM_EXEMPT_ROLE_IDS":   {"antispam exempt_roles"},
 		"HONEYPOT_CHANNEL_ID":        {"antispam honeypot_channel"},
 		"HONEYPOT_ACTION":            {"antispam honeypot_action"},
 		"HONEYPOT_DELETE_MESSAGES":   {"antispam honeypot_delete_messages"},

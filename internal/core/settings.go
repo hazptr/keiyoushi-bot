@@ -18,8 +18,8 @@ type Source[T Settings] interface {
 	Current() T
 }
 
-// Fixed returns a Source that never changes. It is for tests; the bot passes live sources
-// (settings.Live) once settings are in the database.
+// Fixed returns a Source that never changes: for tests, and for a stand-in when a stored group
+// is invalid. Otherwise the bot passes live sources (settings.Live).
 func Fixed[T Settings](v T) Source[T] {
 	return fixed[T]{v: v}
 }
@@ -47,7 +47,7 @@ func (e FieldError) Error() string {
 // Shared is the settings group several modules and services use. The guild ID is bootstrap
 // configuration, not a setting.
 type Shared struct {
-	// StaffRoles are exempt from anti-spam and may use staff commands.
+	// StaffRoles make their members staff (IsStaff), besides the owner and Administrators.
 	StaffRoles []snowflake.ID
 	Logs       LogChannels
 }
@@ -62,16 +62,22 @@ type LogChannels struct {
 
 // Validate reports zero or repeated staff roles.
 func (s Shared) Validate() error {
-	seen := make(map[snowflake.ID]bool, len(s.StaffRoles))
+	return errors.Join(CheckRoles("staff_roles", s.StaffRoles)...)
+}
+
+// CheckRoles reports zero or repeated IDs in the role list under key, as FieldErrors. Every
+// role-list setting's Validate uses it (exempt_roles included).
+func CheckRoles(key string, ids []snowflake.ID) []error {
+	seen := make(map[snowflake.ID]bool, len(ids))
 	var errs []error
-	for _, id := range s.StaffRoles {
+	for _, id := range ids {
 		switch {
 		case id == 0:
-			errs = append(errs, FieldError{Field: "staff_roles", Msg: "zero role ID"})
+			errs = append(errs, FieldError{Field: key, Msg: "zero role ID"})
 		case seen[id]:
-			errs = append(errs, FieldError{Field: "staff_roles", Msg: fmt.Sprintf("%d listed twice", id)})
+			errs = append(errs, FieldError{Field: key, Msg: fmt.Sprintf("%d listed twice", id)})
 		}
 		seen[id] = true
 	}
-	return errors.Join(errs...)
+	return errs
 }

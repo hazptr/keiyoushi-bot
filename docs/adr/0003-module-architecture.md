@@ -779,3 +779,10 @@ Not decided here; each needs its own ADR when it is wanted:
 - 2026-12-11, `fix-schema`: **one case per action.** The acting module opens its case; cases from the
   audit log skip entries by the bot (`ID()`) and must carry `audit_entry_id` (a CHECK ties it to
   `source = 'audit'`).
+- 2026-12-12, `generic-staff`: **The staff rule lives in `core`.** Besides the contract, `core`
+  holds the bot's one staff rule, since every module and the dashboard need it and a shared
+  package elsewhere would only wrap `Shared`: `Member`, `Shared.IsStaff` (the guild's owner,
+  Administrators, members with a role in `shared.staff_roles`), `MemberCache` and
+  `MemberFromCache` (the `Member` from the gateway caches; an error when the guild or a role isn't
+  cached, so callers fail closed), and `HasAnyRole` and `CheckRoles` for role-list settings
+  (staff and exempt roles). Users today: `antispam` and `status`.

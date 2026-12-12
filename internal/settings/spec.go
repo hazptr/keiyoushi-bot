@@ -151,6 +151,16 @@ func Shadow[T any](f func(*T) *bool) Field[T] {
 	return fd
 }
 
+// ExemptRoles is a feature's exempt roles: key "exempt_roles", a fixed label and help. Members
+// with any of them are skipped by the feature the way staff are, without becoming staff
+// (core.Shared.IsStaff). The group's Validate checks the list with core.CheckRoles.
+func ExemptRoles[T any](f func(*T) *[]snowflake.ID) Field[T] {
+	return Roles("exempt_roles", f, Opts{
+		Label: "Exempt roles",
+		Help:  "Members with any of these roles are skipped like staff, without being staff.",
+	})
+}
+
 // codec converts one kind between its Go value and its document value.
 type codec[V any] struct {
 	encode func(v V) (json.RawMessage, error)

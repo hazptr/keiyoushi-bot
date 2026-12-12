@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 	"golang.org/x/text/unicode/norm"
 )
@@ -38,39 +37,18 @@ func ParseHoneypotAction(s string) (Action, error) {
 
 // Author describes who sent a message, as far as anti-spam cares.
 type Author struct {
-	Bot     bool // bot account or webhook
-	System  bool // Discord system message
-	Staff   bool
-	IsOwner bool
+	Bot    bool // bot account or webhook
+	System bool // Discord system message
+	Staff  bool // core.Shared.IsStaff: the owner, Administrators, staff roles
+	Exempt bool // holds one of anti-spam's exempt roles
 }
 
-// Exempt reports whether anti-spam must never act on this author.
-func (a Author) Exempt() bool { return a.Bot || a.System || a.Staff || a.IsOwner }
-
-// StaffPermissions are the permissions that make a member staff without a staff role.
-const StaffPermissions = discord.PermissionAdministrator |
-	discord.PermissionManageGuild |
-	discord.PermissionBanMembers |
-	discord.PermissionKickMembers |
-	discord.PermissionModerateMembers |
-	discord.PermissionManageMessages
-
-// IsStaff reports whether a member with these roles and guild permissions counts as staff.
-func IsStaff(memberRoles, staffRoles []snowflake.ID, perms discord.Permissions) bool {
-	if perms.Has(discord.PermissionAdministrator) || perms&StaffPermissions != 0 {
-		return true
-	}
-	for _, r := range memberRoles {
-		if slices.Contains(staffRoles, r) {
-			return true
-		}
-	}
-	return false
-}
+// Skipped reports whether anti-spam must never act on this author.
+func (a Author) Skipped() bool { return a.Bot || a.System || a.Staff || a.Exempt }
 
 // HoneypotDecision returns the action for a message in channelID, or ActionNone.
 func HoneypotDecision(honeypotChannel, channelID snowflake.ID, author Author, action Action) Action {
-	if honeypotChannel == 0 || channelID != honeypotChannel || author.Exempt() {
+	if honeypotChannel == 0 || channelID != honeypotChannel || author.Skipped() {
 		return ActionNone
 	}
 	return action
