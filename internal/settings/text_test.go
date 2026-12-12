@@ -49,9 +49,9 @@ func TestParseText(t *testing.T) {
 		{"channel", "room", "123", `"123"`, ""},
 		{"channel trimmed", "room", " 123\n", `"123"`, ""},
 		{"channel unset", "room", "", `null`, ""},
-		{"channel above BIGINT", "room", "9223372036854775808", "", `"9223372036854775808" is not an ID`},
-		{"channel zero", "room", "0", "", "0 is not an ID"},
-		{"channel mention", "room", "<#123>", "", `"<#123>" is not an ID`},
+		{"channel above BIGINT", "room", "9223372036854775808", "", `"9223372036854775808": not an ID`},
+		{"channel zero", "room", "0", "", "0: not an ID"},
+		{"channel mention", "room", "<#123>", "", `"<#123>": not an ID`},
 		{"role unset", "role", "", `null`, ""},
 		{"role", "role", "9", `"9"`, ""},
 		{"list by commas", "rooms", "1,2", `["1","2"]`, ""},
@@ -60,8 +60,8 @@ func TestParseText(t *testing.T) {
 		{"list one", "roles", "5", `["5"]`, ""},
 		{"list unset", "roles", "", `[]`, ""},
 		{"list given only separators", "rooms", " , ", `[]`, ""},
-		{"list bad entry", "roles", "1,x", "", `"x" is not an ID`},
-		{"list zero", "roles", "1 0", "", "0 is not an ID"},
+		{"list bad entry", "roles", "1,x", "", `"x": not an ID`},
+		{"list zero", "roles", "1 0", "", "0: not an ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestFormatText(t *testing.T) {
 		{"list null", "roles", `null`, "", ""},
 		{"bool bad", "on", `"yes"`, "", "want true or false"},
 		{"enum not a choice", "mode", `"c"`, "", "want one of a, b"},
-		{"list bad entry", "roles", `["1","x"]`, "", `"x" is not an ID`},
+		{"list bad entry", "roles", `["1","x"]`, "", `"x": not an ID`},
 		{"string too long", "note", `"abcd"`, "", "longer than 3 characters"},
 	}
 	for _, tt := range tests {

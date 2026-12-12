@@ -71,7 +71,7 @@ func content(tb testing.TB, data discord.InteractionResponseData) (string, bool)
 func TestInteractionErrorReply(t *testing.T) {
 	t.Parallel()
 	errBoom := errors.New("boom")
-	const reply = "Something went wrong; the error has been logged."
+	const reply = "Error. Logged."
 	tests := []struct {
 		name string
 		// slash or button: which interaction runs; the other handler is unused.
@@ -280,7 +280,7 @@ func TestNotFound(t *testing.T) {
 				t.Fatalf("responses %+v, want one of type %v", resps, tt.want)
 			}
 			if tt.want == discord.InteractionResponseTypeCreateMessage {
-				if text, eph := content(t, resps[0].Data); text != "This no longer works." || !eph {
+				if text, eph := content(t, resps[0].Data); text != "Expired." || !eph {
 					t.Errorf("reply %q (ephemeral %v)", text, eph)
 				}
 			}
@@ -355,7 +355,7 @@ func TestNotFoundCountedAndRouterErrors(t *testing.T) {
 	if recs := logs.find(slogError, "interaction routing failed"); len(recs) != 1 || recs[0].attrs["path"] != "/gone" {
 		t.Errorf("router error logs = %+v, want the failed NotFound answer", recs)
 	}
-	if f := healthOf(t, h, "router").Health.Fields; fmt.Sprint(f) != "[{not found 1}]" {
+	if f := healthOf(t, h, "router").Health.Fields; fmt.Sprint(f) != "[{Not found 1}]" {
 		t.Errorf("router fields = %v", f)
 	}
 }

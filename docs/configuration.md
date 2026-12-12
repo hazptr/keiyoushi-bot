@@ -7,7 +7,7 @@ The bot reads two kinds of configuration ([ADR 0004](adr/0004-settings-in-databa
   (`cmd/kei-kun/config.go`); a change takes effect on the next start (`docker compose up -d`).
 - **Settings** (every variable with a group and key in the *Setting* column): staff roles, log
   channels, anti-spam's and logging's settings. They live in the database, one group per document,
-  and the dashboard and the admin CLI edit them there. Their variables only **seed** a group on its
+  and the settings CLI edits them there. Their variables only **seed** a group on its
   first start (`cmd/kei-kun/seed.go`): a group with no stored row is written from them, an unset
   variable taking the default. From then on the stored value wins and the variable is ignored.
 
@@ -30,8 +30,8 @@ is checked by its owner (the shared group, `core.Shared`: staff roles and log ch
 variable, one that parses but breaks a group's rule by the setting's key. An ID must be from 1 to
 9223372036854775807; leave the variable empty for none. On a group's first start an invalid
 variable stops the bot before anything is stored (status 1, every invalid value of every group
-listed); once the group is stored, its variables are ignored with a warning instead (`invalid
-settings variables ignored`). That warning replaces the group's differing-value warnings below: while
+listed); once the group is stored, its variables are ignored with a warning instead (`settings: invalid
+env ignored, group already stored`). That warning replaces the group's differing-value warnings below: while
 one of a group's variables is invalid, none of its variables are compared with the stored values.
 
 ## Settings in the database
@@ -42,9 +42,9 @@ one of a group's variables is invalid, none of its variables are compared with t
   seed, and for the CLI unless `--by` names one), how (`seed`, `cli`, `dashboard`), when, and the
   document written. The first start's seed is version 1. `kei-kun settings history` lists them.
 - **A variable that differs from the stored value** is logged at every start as a warning and
-  ignored: `settings variable differs from the stored value and is ignored`, with the `variable`,
-  its `group` and `key`, and a `fix`: change it on the dashboard's page for the group, or with
-  [`kei-kun settings set <group> <key> <value>`](#settings-cli). Only variables that are set are compared; an unset
+  ignored: `settings: env differs from stored value, ignored`, with the `variable`,
+  its `group` and `key`, and a `fix`: the [settings CLI](#settings-cli) command,
+  `kei-kun settings set <group> <key> <value>`. Only variables that are set are compared; an unset
   one never warns, whatever is stored. To make the warning go away, change the setting where it lives
   and then remove the variable from `.env` (or set it to the stored value). `LOG_CHANNEL_ID` warns
   for each `log_*` key it seeds that now differs; once any does, replace it with the per-category
@@ -52,13 +52,11 @@ one of a group's variables is invalid, none of its variables are compared with t
 - **A stored group that doesn't decode or validate** stops only the modules using it: its own module,
   or for `shared` both `modlog` and `antispam`. Such a module is shown as down in `/status` and the
   container's health check, with each problem named by group and key (`shared.staff_roles`), and
-  logged as an error at start (`stored settings invalid; their modules stay down until fixed and
-  restarted`). The rest of the bot runs; the group can be fixed in place and the module starts on
+  logged as an error at start (`settings: stored group invalid, modules down`). The rest of the bot runs; the group can be fixed in place and the module starts on
   the next restart.
 - Each start logs one `settings loaded` record per group: its `version`, whether it was `seeded` now,
   whether it is `valid`, and for anti-spam its `shadow` mode.
-- The dashboard (D2) is the main editor; until it lands, the [settings CLI](#settings-cli) is the
-  way to change a stored group. A development database can also be recreated (`docker compose down
+- The [settings CLI](#settings-cli) changes a stored group. A development database can also be recreated (`docker compose down
   -v`) to seed again from `.env`; that also recreates development databases made before the store
   (its migration was edited in place before the first deployment).
 
@@ -112,15 +110,14 @@ that doesn't decode is shown as its stored JSON (`"kick"`), as is a key no setti
   is refused. It is a label for
   the audit trail, not a permission check: whoever can run the command can change any setting.
 - **Applies on restart.** The CLI is another process; the bot reads its settings when it starts
-  and doesn't watch the table. A dashboard save of the same group in the meantime conflicts and
-  shows the CLI's value. If the group changes between the CLI's read and its write, the CLI writes
-  nothing and says to run the command again.
+  and doesn't watch the table. If the group changes between the CLI's read and its write, the CLI writes
+  nothing and reports a conflict (`conflict: <group> is now version N; nothing written`).
 - The CLI never stores a group the bot hasn't: before the bot's first start `show` prints the
-  defaults marked `not stored yet` and `set`/`reset` refuse; before its migrations ran (no
-  tables) every command says to start the bot once.
+  defaults marked `not stored` and `set`/`reset` refuse; before its migrations ran (no
+  tables) every command reports `no settings tables (bot not started yet)`.
 - Exit status: `0` done (also for a change that changed nothing); `1` failed or refused, with
   nothing written, except when only printing the result failed after a write (the message then
-  says the change may have been saved); `2` a command line that doesn't parse or names no group
+  says the change was possibly saved); `2` a command line that doesn't parse or names no group
   (unknown subcommand or group, missing arguments, a bad option), with the usage. Results go to
   stdout, failures to stderr.
 

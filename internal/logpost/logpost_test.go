@@ -257,7 +257,7 @@ func TestQueueLimit(t *testing.T) {
 	for range 1005 {
 		p.Enqueue(t.Context(), 5, logpost.Post{Embeds: embeds(1)})
 	}
-	if h := p.Health(t.Context()); field(h, "dropped posts") != "5" || h.Detail != "dropping posts: queue full" {
+	if h := p.Health(t.Context()); field(h, "Dropped posts") != "5" || h.Detail != "dropping posts: queue full" {
 		t.Errorf("health = %+v, want 5 dropped, queue full", h)
 	}
 	// One warning for the first drop; the other four wait for the minute to pass.
@@ -285,13 +285,13 @@ func TestEnqueueAfterCtxEnded(t *testing.T) {
 	p.Enqueue(cancelled, 5, logpost.Post{Content: "cancelled"})
 	expired, cancel2 := context.WithDeadline(t.Context(), fixedClock().Add(-time.Hour))
 	defer cancel2()
-	p.Enqueue(expired, 5, logpost.Post{Content: "ban FAILED"})
+	p.Enqueue(expired, 5, logpost.Post{Content: "ban failed"})
 	p.Flush(t.Context())
-	if c := r.Created(); len(c) != 1 || c[0].Message.Content != "ban FAILED" {
+	if c := r.Created(); len(c) != 1 || c[0].Message.Content != "ban failed" {
 		t.Errorf("sent %+v, want only the post whose deadline expired", c)
 	}
 	h := p.Health(t.Context())
-	if got := field(h, "dropped posts"); got != "1" || h.Detail != "dropping posts: context cancelled" {
+	if got := field(h, "Dropped posts"); got != "1" || h.Detail != "dropping posts: context cancelled" {
 		t.Errorf("health = %+v, want one drop for the cancelled context", h)
 	}
 }
@@ -310,7 +310,7 @@ func TestOnPostedPanics(t *testing.T) {
 		t.Errorf("sent %d messages, want both", n)
 	}
 	h := p.Health(t.Context())
-	if field(h, "failed messages") != "1" || field(h, "sent messages") != "1" {
+	if field(h, "Failed messages") != "1" || field(h, "Sent messages") != "1" {
 		t.Errorf("health = %+v, want one failed and one sent", h)
 	}
 	if !strings.Contains(logs.String(), "post log panicked") || !strings.Contains(logs.String(), "stack=") {
@@ -353,7 +353,7 @@ func TestJobAndClose(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"before", "after"}) {
 		t.Errorf("sent %q, want before and after", got)
 	}
-	if d := field(p.Health(t.Context()), "dropped posts"); d != "1" {
+	if d := field(p.Health(t.Context()), "Dropped posts"); d != "1" {
 		t.Errorf("dropped = %s, want the post after Close", d)
 	}
 }
@@ -421,15 +421,15 @@ func TestHealth(t *testing.T) {
 	p.Enqueue(t.Context(), 5, logpost.Post{Content: "fail"})
 	p.Flush(t.Context())
 	if h := p.Health(t.Context()); h.State != core.StateDegraded || h.Detail != "last message failed: boom" ||
-		field(h, "failed messages") != "1" {
+		field(h, "Failed messages") != "1" {
 		t.Errorf("after a failure: %+v", h)
 	}
 	p.Enqueue(t.Context(), 5, logpost.Post{Content: "ok"})
-	if h := p.Health(t.Context()); field(h, "queued posts") != "1" {
+	if h := p.Health(t.Context()); field(h, "Queued posts") != "1" {
 		t.Errorf("queued: %+v", h)
 	}
 	p.Flush(t.Context())
-	if h := p.Health(t.Context()); h.State != core.StateOK || field(h, "sent messages") != "1" {
+	if h := p.Health(t.Context()); h.State != core.StateOK || field(h, "Sent messages") != "1" {
 		t.Errorf("after a success: %+v", h)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

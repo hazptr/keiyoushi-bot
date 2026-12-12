@@ -152,26 +152,26 @@ func TestParseArgs(t *testing.T) {
 		{"-h", []string{"set", "-h"}, request{}, "set: flag: help requested"},
 		{"nothing", nil, request{}, "missing subcommand"},
 		{"unknown subcommand", []string{"get"}, request{}, `unknown subcommand "get"`},
-		{"show two groups", []string{"show", "shared", "modlog"}, request{}, "show takes at most a group"},
-		{"set without value", []string{"set", "antispam", "shadow"}, request{}, "set takes a group, then a key and a value for each setting"},
-		{"set odd", []string{"set", "antispam", "shadow", "false", "x"}, request{}, "set takes a group, then a key and a value for each setting"},
-		{"set key twice", []string{"set", "antispam", "shadow", "false", "shadow", "true"}, request{}, `set names "shadow" twice`},
-		{"reset key twice", []string{"reset", "antispam", "a", "a"}, request{}, `reset names "a" twice`},
-		{"reset nothing", []string{"reset", "antispam"}, request{}, "reset takes a group and at least one key"},
-		{"history no group", []string{"history"}, request{}, "history takes one group"},
-		{"by not an ID", []string{"set", "--by", "me", "antispam", "shadow", "false"}, request{}, `--by: "me" is not a Discord user ID`},
-		{"by empty", []string{"set", "--by", "", "antispam", "shadow", "false"}, request{}, `--by: "" is not a Discord user ID`},
-		{"by empty, = form", []string{"reset", "--by=", "antispam", "shadow"}, request{}, `--by: "" is not a Discord user ID`},
-		{"by zero", []string{"reset", "--by", "0", "antispam", "shadow"}, request{}, `--by: "0" is not a Discord user ID`},
+		{"show two groups", []string{"show", "shared", "modlog"}, request{}, "show: at most one group"},
+		{"set without value", []string{"set", "antispam", "shadow"}, request{}, "set: group, then key and value pairs"},
+		{"set odd", []string{"set", "antispam", "shadow", "false", "x"}, request{}, "set: group, then key and value pairs"},
+		{"set key twice", []string{"set", "antispam", "shadow", "false", "shadow", "true"}, request{}, `set: "shadow" given twice`},
+		{"reset key twice", []string{"reset", "antispam", "a", "a"}, request{}, `reset: "a" given twice`},
+		{"reset nothing", []string{"reset", "antispam"}, request{}, "reset: group, then at least one key"},
+		{"history no group", []string{"history"}, request{}, "history: exactly one group"},
+		{"by not an ID", []string{"set", "--by", "me", "antispam", "shadow", "false"}, request{}, `--by: "me": not a Discord user ID`},
+		{"by empty", []string{"set", "--by", "", "antispam", "shadow", "false"}, request{}, `--by: "": not a Discord user ID`},
+		{"by empty, = form", []string{"reset", "--by=", "antispam", "shadow"}, request{}, `--by: "": not a Discord user ID`},
+		{"by zero", []string{"reset", "--by", "0", "antispam", "shadow"}, request{}, `--by: "0": not a Discord user ID`},
 		{
 			"by above BIGINT",
 			[]string{"reset", "--by", "9223372036854775808", "antispam", "shadow"},
 			request{},
-			`--by: "9223372036854775808" is not a Discord user ID`,
+			`--by: "9223372036854775808": not a Discord user ID`,
 		},
 		{"by on show", []string{"show", "--by", "1"}, request{}, "show: flag provided but not defined: -by"},
-		{"limit zero", []string{"history", "--limit", "0", "modlog"}, request{}, "--limit 0: want 1 to 1000"},
-		{"limit too high", []string{"history", "--limit", "1001", "modlog"}, request{}, "--limit 1001: want 1 to 1000"},
+		{"limit zero", []string{"history", "--limit", "0", "modlog"}, request{}, "--limit 0: out of range 1 to 1000"},
+		{"limit too high", []string{"history", "--limit", "1001", "modlog"}, request{}, "--limit 1001: out of range 1 to 1000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,7 +205,7 @@ func TestRunBeforeTheGroups(t *testing.T) {
 	}
 	var out, errOut strings.Builder
 	if code := Run(t.Context(), []string{"set", "x"}, open, &out, &errOut); code != 2 || opened ||
-		errOut.String() != "kei-kun settings: set takes a group, then a key and a value for each setting\n"+Usage {
+		errOut.String() != "kei-kun settings: set: group, then key and value pairs\n"+Usage {
 		t.Errorf("usage = %d, opened %v, %q", code, opened, errOut.String())
 	}
 	out.Reset()
@@ -218,7 +218,7 @@ func TestRunBeforeTheGroups(t *testing.T) {
 		t.Errorf("open failing = %d, %q", code, errOut.String())
 	}
 	code, _, e := runOn(t, []string{"history", "nosuch"}, newFake(t))
-	if code != 2 || e != "kei-kun settings: unknown group \"nosuch\"; the groups are sample\n"+Usage {
+	if code != 2 || e != "kei-kun settings: unknown group \"nosuch\" (groups: sample)\n"+Usage {
 		t.Errorf("unknown group = %d, %q", code, e)
 	}
 }
@@ -259,11 +259,11 @@ func TestShowOutput(t *testing.T) {
   wait     30s    duration  default
   count    "x"    int       invalid
   old_key  [1,2]            unknown key
-  invalid: the modules using it stay down until it is fixed and the bot restarted
+  invalid: dependent modules down until fixed and restarted
     count: want a whole number
     room: must be set with mode b
 `},
-		{"not stored", settings.Doc{}, nil, `sample (Sample): not stored yet, the bot stores it on its first start; the defaults:
+		{"not stored", settings.Doc{}, nil, `sample (Sample): not stored; defaults:
   shadow  true   bool      default
   name    hello  string    default
   mode    a      a|b       default
@@ -322,7 +322,7 @@ version 1, seed at 2026-12-12 10:04:05 UTC
 		t.Errorf("= %d, err %q, out:\n%s\nwant:\n%s", code, errOut, out, want)
 	}
 	if code, out, _ := runOn(t, []string{"history", "--limit", "1", "sample"}, ed); code != 0 ||
-		!strings.HasSuffix(out, "(2 older; --limit shows more)\n") {
+		!strings.HasSuffix(out, "(2 older; --limit for more)\n") {
 		t.Errorf("= %d, out:\n%s", code, out)
 	}
 }
@@ -347,7 +347,7 @@ func TestSetReportsWhatChanged(t *testing.T) {
 	ed.doc = settings.Doc{Exists: true, Version: 4, Values: values(t, `{"shadow": true, "wait": "60m", "count": 3, "old": 1}`)}
 	ed.after = settings.Doc{Exists: true, Version: 5, Values: values(t, `{"shadow": false, "wait": "1h0m0s"}`)}
 	code, out, _ := runOn(t, []string{"set", "--by", "9", "sample", "shadow", "false", "count", "3"}, ed)
-	want := "sample saved as version 5:\n  shadow = false\n  wait = 1h0m0s\n  count reset to the default (3)\n  old removed\n" +
+	want := "sample saved: version 5\n  shadow = false\n  wait = 1h0m0s\n  count = 3 (default)\n  old removed\n" +
 		RestartHint + "\n"
 	if code != 0 || out != want {
 		t.Errorf("= %d, out %q, want %q", code, out, want)
@@ -378,8 +378,8 @@ func TestRefusedBeforeWrite(t *testing.T) {
 	ed := newFake(t)
 	ed.doc = settings.Doc{Exists: true, Version: 1, Values: values(t, `{}`)}
 	code, out, errOut := runOn(t, []string{"set", "sample", "shadow", "false", "count", "x", "nope", "1"}, ed)
-	want := "kei-kun settings: refused, sample not changed:\n  count: want a whole number\n" +
-		"  unknown setting \"nope\"; the keys are shadow, name, mode, room, rooms, wait, count\n"
+	want := "kei-kun settings: refused, sample unchanged:\n  count: want a whole number\n" +
+		"  unknown setting \"nope\" (keys: shadow, name, mode, room, rooms, wait, count)\n"
 	if code != 1 || out != "" || errOut != want || len(ed.writes) != 0 {
 		t.Errorf("= %d, %q, %q, %d writes", code, out, errOut, len(ed.writes))
 	}
@@ -393,19 +393,19 @@ func TestWriteFailure(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"conflict", settings.ErrConflict, "sample changed since it was read (now version 7); nothing written, run the command again"},
+		{"conflict", settings.ErrConflict, "conflict: sample is now version 7; nothing written"},
 		{
 			"not seeded", fmt.Errorf("x: %w", settings.ErrNotSeeded),
-			"settings group sample isn't stored yet: start the bot once, it stores the group on its first start",
+			"settings group sample: not stored (bot not started yet)",
 		},
 		{
 			"invalid",
 			settings.ValidationError{Fields: []core.FieldError{{Field: "count", Msg: "must be at least 1"}, {Msg: "whole"}}},
-			"refused, sample not changed:\n  count: must be at least 1\n  whole",
+			"refused, sample unchanged:\n  count: must be at least 1\n  whole",
 		},
 		{
 			"unknown keys", errors.Join(fmt.Errorf("%w %q", settings.ErrUnknownKey, "a"), fmt.Errorf("%w %q", settings.ErrUnknownKey, "b")),
-			"refused, sample not changed:\n  unknown setting \"a\"\n  unknown setting \"b\"",
+			"refused, sample unchanged:\n  unknown setting \"a\"\n  unknown setting \"b\"",
 		},
 		{"other", other, "connection reset"},
 	}
@@ -443,7 +443,7 @@ func TestOutputFailure(t *testing.T) {
 	}
 	errOut.Reset()
 	if code := Run(t.Context(), []string{"set", "sample", "count", "4"}, open, failingWriter{}, &errOut); code != 1 ||
-		errOut.String() != "kei-kun settings: write output: broken pipe (the change may have been saved; check with show)\n" {
+		errOut.String() != "kei-kun settings: write output: broken pipe (change possibly saved; check with show)\n" {
 		t.Errorf("set = %d, %q", code, errOut.String())
 	}
 }

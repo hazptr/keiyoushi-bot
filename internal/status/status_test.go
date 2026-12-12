@@ -33,7 +33,7 @@ func TestEmbed(t *testing.T) {
 	t.Parallel()
 	ok := core.ModuleHealth{
 		Module: "modlog",
-		Health: core.Health{Fields: []core.Field{{Name: "cached messages", Value: "~12"}}},
+		Health: core.Health{Fields: []core.Field{{Name: "Cached messages", Value: "~12"}}},
 		Host:   core.HostStats{Handled: 40, Errors: 2},
 	}
 	idle := core.ModuleHealth{Module: "status"}
@@ -50,15 +50,15 @@ func TestEmbed(t *testing.T) {
 		fields []string // name=value of the module fields
 	}{
 		{name: "all ok", rows: []core.ModuleHealth{ok, idle}, color: colorBlue, fields: []string{
-			"modlog=ok\ncached messages ~12\nhandled 40 · errors 2", "status=ok",
+			"modlog=OK\nCached messages: ~12\nHandled: 40 · Errors: 2", "status=OK",
 		}},
 		{name: "degraded", rows: []core.ModuleHealth{ok, degraded}, color: colorOrange, fields: []string{
-			"modlog=ok\ncached messages ~12\nhandled 40 · errors 2",
-			`logpost=degraded: last post failed: 403 \*Missing\* Access` + "\ndropped 3 · job restarts 1",
+			"modlog=OK\nCached messages: ~12\nHandled: 40 · Errors: 2",
+			`logpost=Degraded: last post failed: 403 \*Missing\* Access` + "\nDropped: 3 · Job restarts: 1",
 		}},
 		{name: "down wins", rows: []core.ModuleHealth{degraded, down}, color: colorRed, fields: []string{
-			`logpost=degraded: last post failed: 403 \*Missing\* Access` + "\ndropped 3 · job restarts 1",
-			"x=down: gone",
+			`logpost=Degraded: last post failed: 403 \*Missing\* Access` + "\nDropped: 3 · Job restarts: 1",
+			"x=Down: gone",
 		}},
 	}
 	for _, tt := range tests {
@@ -175,8 +175,8 @@ func TestSlash(t *testing.T) {
 	if len(cmds) != 1 || cmds[0].CommandName() != "status" {
 		t.Fatalf("commands = %+v", cmds)
 	}
-	if sc, ok := cmds[0].(discord.SlashCommandCreate); !ok || !sc.DefaultMemberPermissions.IsZero() {
-		t.Errorf("command %+v: want no Discord-side permission gate", cmds[0])
+	if sc, ok := cmds[0].(discord.SlashCommandCreate); !ok || !sc.DefaultMemberPermissions.IsZero() || sc.Description != "Bot status" {
+		t.Errorf("command %+v: want description \"Bot status\" and no Discord-side permission gate", cmds[0])
 	}
 
 	ev, got := slashBy(c, userID, plainRole, staffRole)
@@ -237,7 +237,7 @@ func TestSlashStaffOnly(t *testing.T) {
 			if resp[0].Type != discord.InteractionResponseTypeCreateMessage || !ok || mc.Flags&discord.MessageFlagEphemeral == 0 {
 				t.Fatalf("response %+v, want an ephemeral message", resp[0])
 			}
-			if refused := mc.Content == "Only staff can use this command."; refused == tt.failed {
+			if refused := mc.Content == "Not staff."; refused == tt.failed {
 				t.Errorf("content = %q, failed = %v", mc.Content, tt.failed)
 			}
 			if len(r.Edits()) != 0 {

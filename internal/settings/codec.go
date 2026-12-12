@@ -276,10 +276,10 @@ func decodeIDs(_ FieldInfo, raw json.RawMessage) ([]snowflake.ID, error) {
 func parseID(s string) (snowflake.ID, error) {
 	n, err := strconv.ParseUint(s, 10, 64)
 	if err != nil || n > math.MaxInt64 {
-		return 0, fmt.Errorf("%q is not an ID", s)
+		return 0, fmt.Errorf("%q: not an ID", s)
 	}
 	if n == 0 {
-		return 0, errors.New("0 is not an ID")
+		return 0, errors.New("0: not an ID")
 	}
 	return snowflake.ID(n), nil
 }

@@ -51,13 +51,13 @@ every author.
 
 **Edit** (yellow, `Message edited`): author, channel, jump link, *Before* and *After* (each a code block
 up to 1024 characters), message ID in the footer. Skipped when the cached text equals the new text
-(link previews unfurling, pins). When the message isn't cached, *Before* reads `(not in cache)`, and the
+(link previews unfurling, pins). When the message isn't cached, *Before* reads `(not cached)`, and the
 update is logged only if Discord's edit time is within a minute of the event: pins and late link
 previews resend a message with its old edit time.
 
 **Delete** (red, `Message deleted`): author, channel, when it was sent, the text (up to about 3900
 characters) and an *Attachments* field (name, link, size). If the message isn't cached: only the channel
-and the send time (from the message ID), marked `Not in cache`.
+and the send time (from the message ID), marked `not cached`.
 
 **Bulk delete** (red, `Messages bulk deleted`): one post per bulk delete (Discord's purge, a ban with
 message deletion), not one per message. It gives the number deleted and how many were cached, an

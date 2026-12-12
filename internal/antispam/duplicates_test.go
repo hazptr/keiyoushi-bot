@@ -16,7 +16,7 @@ import (
 
 const (
 	dupText       = "join my server at example.com now"
-	dupReasonText = "Anti-spam: same message in 3 channels within 1m0s"
+	dupReasonText = "Duplicate spam: same message in 3 channels within 1m0s"
 )
 
 func TestDuplicates(t *testing.T) {
@@ -139,13 +139,13 @@ func TestDuplicates(t *testing.T) {
 			if tt.noAlert {
 				return
 			}
-			title, color := "Anti-spam: cross-channel duplicates, timed out", colorOrange
+			title, color := "Duplicate spam: timed out", colorOrange
 			content, mentions := fmt.Sprintf("<@&%d>", alertRole), &discord.AllowedMentions{Roles: []snowflake.ID{alertRole}}
 			if tt.shadow {
-				title, color = "[shadow] Anti-spam: would time out and delete copies", colorGrey
+				title, color = "Duplicate spam: timeout and deletes skipped (shadow mode)", colorGrey
 			}
 			if tt.timeoutFailed {
-				title = "Anti-spam: cross-channel duplicates, timeout FAILED"
+				title = "Duplicate spam: timeout failed"
 			}
 			if tt.shadow || tt.noRole {
 				content, mentions = "", &discord.AllowedMentions{}

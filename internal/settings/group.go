@@ -25,7 +25,7 @@ var (
 	// the current one.
 	ErrConflict = errors.New("settings changed since read")
 	// ErrNotSeeded: the group has no row yet; the bot seeds it on its first start.
-	ErrNotSeeded = errors.New("settings not seeded; start the bot once")
+	ErrNotSeeded = errors.New("settings not seeded (bot not started yet)")
 	// ErrUnknownKey: a patch names a key the group doesn't have.
 	ErrUnknownKey = errors.New("unknown setting")
 )

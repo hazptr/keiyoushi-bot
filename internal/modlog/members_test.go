@@ -134,7 +134,7 @@ func TestJoinNewAccount(t *testing.T) {
 		WithDescription(fmt.Sprintf("<@%d> fresh (`%d`)", u.ID, u.ID)).
 		WithThumbnail(u.EffectiveAvatarURL()).
 		AddField("Account created", fmt.Sprintf("<t:%d:f> (<t:%d:R>)", created.Unix(), created.Unix()), false).
-		AddField("New account", "Created less than 7 days ago", false)}}})
+		AddField("New account", "Under 7 days old", false)}}})
 }
 
 func TestMemberUpdate(t *testing.T) {

@@ -114,7 +114,7 @@ func (s *Module) Health(ctx context.Context) core.Health {
 	if ok {
 		v = "~" + strconv.FormatInt(n, 10)
 	}
-	return core.Health{Fields: []core.Field{{Name: "cached messages", Value: v}}}
+	return core.Health{Fields: []core.Field{{Name: "Cached messages", Value: v}}}
 }
 
 func (s *Module) post(ctx context.Context, channelID snowflake.ID, embeds ...discord.Embed) {

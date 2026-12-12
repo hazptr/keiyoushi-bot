@@ -132,7 +132,7 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
   an error or panic it answers on a fresh 5 s context: an ephemeral message if nothing was sent, an edit
   of the original response after `DeferCreateMessage`, an ephemeral follow-up after
   `DeferUpdateMessage` or an answer; autocomplete gets no choices. Paths nobody handles (stale buttons)
-  get "This no longer works", counted in the `router` health row.
+  get "Expired.", counted in the `router` health row.
 - **Health** gives a row per module (its `Reporter`, bounded to 2 s, plus what the host measured and
   any call running for 10 s or more), then `chain` and `router`.
 - **Shutdown(ctx)** stops intake and cancels the jobs, then waits for shards, interactions and jobs.
@@ -167,9 +167,9 @@ The report never stops the bot: a failure to remove or write it is logged as a w
 runs on, its report going stale. Compose runs the container read-only with a tmpfs on `/tmp`, where
 the report lives.
 
-Docker only marks the container unhealthy; it doesn't restart it for that. Don't add an auto-restarter
-(autoheal and the like): a Discord outage reads as unhealthy, a restart doesn't cure it, and each
-restart re-registers the slash commands.
+Docker only marks the container unhealthy; it doesn't restart it for that. An auto-restarter
+(autoheal and the like) doesn't help: a Discord outage reads as unhealthy, a restart doesn't cure it,
+and each restart re-registers the slash commands.
 
 ## Database
 
@@ -318,8 +318,7 @@ settings (`antispam`, `modlog`), each declared next to its `Settings` struct
   environment variables (`seed.go`: a seed function per group and the variable → key map); every
   seed is checked before any group is registered, so a start that fails on one stores nothing
   (`Registry.Stored` tells which groups have a row). After that the stored value wins, and a
-  variable that is set and differs from it is logged as a warning naming the dashboard page and
-  the CLI command (`Registered.Differs`, kept to the keys the environment set). A group whose
+  variable that is set and differs from it is logged as a warning naming the CLI command (`Registered.Differs`, kept to the keys the environment set). A group whose
   stored document is invalid leaves its modules (for `shared`: every module that takes it) down as
   `settings.Unavailable`, its problems named `group.key`; the rest of the bot starts. Groups added
   later have no seed: `Register` with a nil seed stores their defaults.
@@ -337,7 +336,7 @@ Each acting module has its own shadow-mode setting, the `settings.Shadow` field 
 `shadow`, default on; today only anti-spam's). `SHADOW_MODE` (default on) only seeds anti-spam's on
 its first start; after that it is changed where the settings live. A feature that acts on members or
 messages (bans, timeouts, deletes, role changes) must check it and, in shadow mode, do everything except
-the Discord write and the case: detect, record, log and post a grey `[shadow] would …` alert. Features
+the Discord write and the case: detect, record, log and post a grey `… skipped (shadow mode)` alert. Features
 that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam.md#shadow-mode).
 
 ## Adding a feature slice

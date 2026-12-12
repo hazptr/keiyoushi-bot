@@ -16,8 +16,8 @@ import (
 
 // Text of the host's own interaction answers.
 const (
-	errorReply    = "Something went wrong; the error has been logged."
-	notFoundReply = "This no longer works."
+	errorReply    = "Error. Logged."
+	notFoundReply = "Expired."
 )
 
 // ack is how far an interaction has been acknowledged.

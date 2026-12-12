@@ -572,7 +572,7 @@ func TestSeedRefusesWhatDecodeRefuses(t *testing.T) {
 		{"too long", func(s *sample) { s.Note = "abcd" }, core.FieldError{Field: "note", Msg: "longer than 3 characters"}},
 		{"not a choice", func(s *sample) { s.Mode = "z" }, core.FieldError{Field: "mode", Msg: "want one of a, b"}},
 		{"control character", func(s *sample) { s.Name = "a\x00" }, core.FieldError{Field: "name", Msg: errControl.Error()}},
-		{"ID above BIGINT", func(s *sample) { s.Room = 1 << 63 }, core.FieldError{Field: "room", Msg: `"9223372036854775808" is not an ID`}},
+		{"ID above BIGINT", func(s *sample) { s.Room = 1 << 63 }, core.FieldError{Field: "room", Msg: `"9223372036854775808": not an ID`}},
 	} {
 		_, _, err := Register(t.Context(), newRegistry(pool, snowflake.ID(i+1)), sampleSpec(), func() (sample, error) {
 			v := sampleDefault()

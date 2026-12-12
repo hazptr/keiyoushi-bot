@@ -54,7 +54,7 @@ const (
 	// maxHistoryLimit is settings.Group.History's bound.
 	maxHistoryLimit = 1000
 	// RestartHint follows a change: the bot reads its settings at start.
-	RestartHint = "Restart the bot to apply it: docker compose restart kei-kun"
+	RestartHint = "Restart required: docker compose restart kei-kun"
 	timeLayout  = "2006-01-02 15:04:05 UTC"
 )
 
@@ -106,7 +106,7 @@ func Run(ctx context.Context, args []string, open Open, out, errOut io.Writer) i
 	}
 	defer release()
 	if req.group != "" && findEditor(eds, req.group) == nil {
-		_, _ = fmt.Fprintf(errOut, "kei-kun settings: unknown group %q; the groups are %s\n%s", // the exit status is the result
+		_, _ = fmt.Fprintf(errOut, "kei-kun settings: unknown group %q (groups: %s)\n%s", // the exit status is the result
 			req.group, strings.Join(names(eds), ", "), Usage)
 		return ExitUsage
 	}
@@ -168,7 +168,7 @@ func parseFlags(req *request, args []string) ([]string, error) {
 		req.by = id
 	}
 	if req.limit < 1 || req.limit > maxHistoryLimit {
-		return nil, fmt.Errorf("--limit %d: want 1 to %d", req.limit, maxHistoryLimit)
+		return nil, fmt.Errorf("--limit %d: out of range 1 to %d", req.limit, maxHistoryLimit)
 	}
 	return fs.Args(), nil
 }
@@ -178,7 +178,7 @@ func parseFlags(req *request, args []string) ([]string, error) {
 func parseUserID(s string) (snowflake.ID, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
 	if err != nil || n == 0 || n > math.MaxInt64 {
-		return 0, fmt.Errorf("%q is not a Discord user ID", s)
+		return 0, fmt.Errorf("%q: not a Discord user ID", s)
 	}
 	return snowflake.ID(n), nil
 }
@@ -188,7 +188,7 @@ func parsePositional(req *request, rest []string) error {
 	switch req.verb {
 	case "show":
 		if len(rest) > 1 {
-			return errors.New("show takes at most a group")
+			return errors.New("show: at most one group")
 		}
 		if len(rest) == 1 {
 			req.group = rest[0]
@@ -196,13 +196,13 @@ func parsePositional(req *request, rest []string) error {
 		return nil
 	case "history":
 		if len(rest) != 1 {
-			return errors.New("history takes one group")
+			return errors.New("history: exactly one group")
 		}
 		req.group = rest[0]
 		return nil
 	case "set":
 		if len(rest) < 3 || len(rest)%2 == 0 {
-			return errors.New("set takes a group, then a key and a value for each setting")
+			return errors.New("set: group, then key and value pairs")
 		}
 		req.group = rest[0]
 		for i := 1; i < len(rest); i += 2 {
@@ -211,13 +211,13 @@ func parsePositional(req *request, rest []string) error {
 		}
 	default: // reset
 		if len(rest) < 2 {
-			return errors.New("reset takes a group and at least one key")
+			return errors.New("reset: group, then at least one key")
 		}
 		req.group, req.keys = rest[0], rest[1:]
 	}
 	for i, k := range req.keys {
 		if slices.Contains(req.keys[:i], k) {
-			return fmt.Errorf("%s names %q twice", req.verb, k)
+			return fmt.Errorf("%s: %q given twice", req.verb, k)
 		}
 	}
 	return nil
@@ -244,7 +244,7 @@ func run(ctx context.Context, req request, eds []Editor, out, errOut io.Writer) 
 	if p.err != nil {
 		msg := "kei-kun settings: write output: %v\n"
 		if req.verb == "set" || req.verb == "reset" {
-			msg = "kei-kun settings: write output: %v (the change may have been saved; check with show)\n"
+			msg = "kei-kun settings: write output: %v (change possibly saved; check with show)\n"
 		}
 		_, _ = fmt.Fprintf(errOut, msg, p.err) // the exit status is the result
 		return ExitFailed
@@ -262,13 +262,13 @@ func findEditor(eds []Editor, name string) Editor {
 }
 
 // errNoTables: the database has no settings tables, so the bot hasn't run its migrations.
-var errNoTables = errors.New("the database has no settings yet: start the bot once")
+var errNoTables = errors.New("no settings tables (bot not started yet)")
 
 // notStoredError is a group with no row: the bot seeds it on its first start.
 type notStoredError struct{ group string }
 
 func (e notStoredError) Error() string {
-	return fmt.Sprintf("settings group %s isn't stored yet: start the bot once, it stores the group on its first start", e.group)
+	return fmt.Sprintf("settings group %s: not stored (bot not started yet)", e.group)
 }
 
 // refusedError is a change refused before or by Write; nothing was written.
@@ -278,7 +278,7 @@ type refusedError struct {
 }
 
 func (e refusedError) Error() string {
-	return fmt.Sprintf("refused, %s not changed: %s", e.group, strings.Join(e.problems, "; "))
+	return fmt.Sprintf("refused, %s unchanged: %s", e.group, strings.Join(e.problems, "; "))
 }
 
 // failureText is err as the CLI prints it: a refusal lists its problems one per line.
@@ -289,7 +289,7 @@ func failureText(err error) string {
 	}
 	var ref refusedError
 	if errors.As(err, &ref) {
-		return fmt.Sprintf("refused, %s not changed:\n  %s", ref.group, strings.Join(ref.problems, "\n  "))
+		return fmt.Sprintf("refused, %s unchanged:\n  %s", ref.group, strings.Join(ref.problems, "\n  "))
 	}
 	return err.Error()
 }
@@ -299,7 +299,7 @@ func writeFailure(group string, err error, cur settings.Doc) error {
 	var ve settings.ValidationError
 	switch {
 	case errors.Is(err, settings.ErrConflict):
-		return fmt.Errorf("%s changed since it was read (now version %d); nothing written, run the command again",
+		return fmt.Errorf("conflict: %s is now version %d; nothing written",
 			group, cur.Version)
 	case errors.Is(err, settings.ErrNotSeeded):
 		return notStoredError{group: group}
@@ -336,7 +336,7 @@ func setGroup(ctx context.Context, p *printer, ed Editor, req request) error {
 	for _, kv := range req.pairs {
 		f, ok := fieldByKey(fields, kv.key)
 		if !ok {
-			problems = append(problems, fmt.Sprintf("unknown setting %q; the keys are %s", kv.key, strings.Join(fieldKeys(fields), ", ")))
+			problems = append(problems, fmt.Sprintf("unknown setting %q (keys: %s)", kv.key, strings.Join(fieldKeys(fields), ", ")))
 			continue
 		}
 		raw, err := settings.ParseText(f, kv.value)
@@ -378,7 +378,7 @@ func write(ctx context.Context, p *printer, ed Editor, by snowflake.ID, patch se
 		p.printf("%s unchanged (version %d)\n", ed.Name(), after.Version)
 		return nil
 	}
-	p.printf("%s saved as version %d:\n", ed.Name(), after.Version)
+	p.printf("%s saved: version %d\n", ed.Name(), after.Version)
 	for _, key := range changedKeys(fields, doc.Values, after.Values) {
 		f, known := fieldByKey(fields, key)
 		raw, stored := after.Values[key]
@@ -388,7 +388,7 @@ func write(ctx context.Context, p *printer, ed Editor, by snowflake.ID, patch se
 			p.printf("  %s = %s\n", key, text)
 		case known:
 			text, _ := valueText(f, true, defaults[key])
-			p.printf("  %s reset to the default (%s)\n", key, text)
+			p.printf("  %s = %s (default)\n", key, text)
 		default:
 			p.printf("  %s removed\n", key)
 		}
@@ -460,7 +460,7 @@ func showGroup(ctx context.Context, p *printer, ed Editor) error {
 		p.printf("%s\n", strings.TrimRight(line, " \n"))
 	}
 	if len(doc.Problems) > 0 {
-		p.printf("  invalid: the modules using it stay down until it is fixed and the bot restarted\n")
+		p.printf("  invalid: dependent modules down until fixed and restarted\n")
 		for _, pr := range doc.Problems {
 			p.printf("    %s\n", pr.Error())
 		}
@@ -515,7 +515,7 @@ func fieldTable(fields []settings.FieldInfo, doc settings.Doc, defaults map[stri
 func showHeader(ed Editor, doc settings.Doc, via string) string {
 	head := ed.Name() + " (" + ed.Title() + "): "
 	if !doc.Exists {
-		return head + "not stored yet, the bot stores it on its first start; the defaults:"
+		return head + "not stored; defaults:"
 	}
 	head += fmt.Sprintf("version %d, ", doc.Version)
 	if via != "" {
@@ -535,7 +535,7 @@ func historyGroup(ctx context.Context, p *printer, ed Editor, limit int) error {
 		return fmt.Errorf("history of settings group %s: %w", ed.Name(), err)
 	}
 	if len(changes) == 0 {
-		p.printf("%s (%s): not stored yet, the bot stores it on its first start\n", ed.Name(), ed.Title())
+		p.printf("%s (%s): not stored\n", ed.Name(), ed.Title())
 		return nil
 	}
 	fields := ed.Fields()
@@ -550,7 +550,7 @@ func historyGroup(ctx context.Context, p *printer, ed Editor, limit int) error {
 		}
 	}
 	if older := changes[len(changes)-1].Version - 1; older > 0 {
-		p.printf("(%d older; --limit shows more)\n", older)
+		p.printf("(%d older; --limit for more)\n", older)
 	}
 	return nil
 }

@@ -87,7 +87,7 @@ func TestEditEmbed(t *testing.T) {
 		old        *CachedMessage
 		wantBefore string
 	}{
-		{"uncached", nil, "*(not in cache)*"},
+		{"uncached", nil, "*(not cached)*"},
 		{"cached", &CachedMessage{Content: "before"}, "```\nbefore\n```"},
 		{"cached, was empty", &CachedMessage{}, "*(no text)*"},
 	}
@@ -121,7 +121,7 @@ func TestDeleteEmbed(t *testing.T) {
 	id := snowflake.New(sent)
 	e := DeleteEmbed(nil, 10, id, at())
 	checkTimestamp(t, "uncached", e)
-	if e.Description != "In <#10>, sent <t:1700000000:R>. Not in cache." || len(e.Fields) != 0 {
+	if e.Description != "<#10> · sent <t:1700000000:R> · not cached" || len(e.Fields) != 0 {
 		t.Errorf("uncached: %+v", e)
 	}
 	if e.Footer == nil || e.Footer.Text != "Message "+id.String() {
@@ -160,7 +160,7 @@ func TestBulkDeleteMessage(t *testing.T) {
 	}
 	e := mc.Embeds[0]
 	checkTimestamp(t, "bulk delete", e)
-	if e.Description != "4 messages in <#100>, 3 of them cached (transcript attached)." {
+	if e.Description != "4 messages in <#100> · 3 cached" {
 		t.Errorf("description = %q", e.Description)
 	}
 	if authors, _ := field(e, "Authors"); authors.Value != "<@6>: 2\n<@5>: 1\n" {

@@ -25,7 +25,7 @@ func (h *Host) Health(ctx context.Context) []core.ModuleHealth {
 		}
 		if c, ok := long[m.name]; ok {
 			mh.Health.Fields = append(mh.Health.Fields, core.Field{
-				Name:  "running",
+				Name:  "Running",
 				Value: fmt.Sprintf("%s for %d s", c.what, int64(now.Sub(c.since).Seconds())),
 			})
 		}
@@ -43,7 +43,7 @@ func (h *Host) Health(ctx context.Context) []core.ModuleHealth {
 		out = append(out, mh)
 	}
 	out = append(out, core.ModuleHealth{Module: routerName, Health: core.Health{Fields: []core.Field{
-		{Name: "not found", Value: strconv.FormatInt(h.notFound.Load(), 10)},
+		{Name: "Not found", Value: strconv.FormatInt(h.notFound.Load(), 10)},
 	}}})
 	return out
 }

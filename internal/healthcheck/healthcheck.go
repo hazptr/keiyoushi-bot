@@ -121,7 +121,7 @@ func Clear(path string) error {
 func Check(path string, now time.Time) error {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.New("no health report yet (starting, or stopped)")
+		return errors.New("no health report (starting or stopped)")
 	}
 	if err != nil {
 		return fmt.Errorf("read health report: %w", err)
@@ -133,11 +133,11 @@ func Check(path string, now time.Time) error {
 	switch age := now.Sub(r.At); {
 	case age < 0:
 		// Written by the same clock: a report from the future is a clock step or a stray file.
-		return fmt.Errorf("health report is dated %s in the future", (-age).Round(time.Second))
+		return fmt.Errorf("health report dated %s in the future", (-age).Round(time.Second))
 	case age > MaxAge:
-		return fmt.Errorf("health report is %s old (hung?)", age.Round(time.Second))
+		return fmt.Errorf("health report stale: %s old", age.Round(time.Second))
 	case r.Gateway != gateway.StatusReady.String():
-		return fmt.Errorf("gateway %s", r.Gateway)
+		return fmt.Errorf("gateway: %s", r.Gateway)
 	case len(r.Down) > 0:
 		return fmt.Errorf("down: %s", strings.Join(r.Down, "; "))
 	}

@@ -452,10 +452,10 @@ func (p *Poster) Health(ctx context.Context) core.Health {
 		queued += len(c.posts)
 	}
 	h := core.Health{Fields: []core.Field{
-		{Name: "queued posts", Value: strconv.Itoa(queued)},
-		{Name: "dropped posts", Value: strconv.FormatInt(p.dropped, 10)},
-		{Name: "sent messages", Value: strconv.FormatInt(p.sent, 10)},
-		{Name: "failed messages", Value: strconv.FormatInt(p.failed, 10)},
+		{Name: "Queued posts", Value: strconv.Itoa(queued)},
+		{Name: "Dropped posts", Value: strconv.FormatInt(p.dropped, 10)},
+		{Name: "Sent messages", Value: strconv.FormatInt(p.sent, 10)},
+		{Name: "Failed messages", Value: strconv.FormatInt(p.failed, 10)},
 	}}
 	switch {
 	case !p.lastDrop.IsZero() && now.Sub(p.lastDrop) < warnEvery:

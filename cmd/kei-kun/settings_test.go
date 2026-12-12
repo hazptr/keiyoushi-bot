@@ -179,7 +179,7 @@ func TestDatabaseWins(t *testing.T) {
 	}
 	want := map[string]string{
 		"variable": "HONEYPOT_CHANNEL_ID", "group": "antispam", "key": "honeypot_channel",
-		"fix": "change it on the dashboard's Anti-spam page or with: kei-kun settings set antispam honeypot_channel <value>",
+		"fix": "kei-kun settings set antispam honeypot_channel <value>",
 	}
 	if !maps.Equal(w[0].attrs, want) {
 		t.Errorf("warning attrs = %v, want %v", w[0].attrs, want)
@@ -297,7 +297,7 @@ func TestInvalidVariablesOnceStored(t *testing.T) {
 	groups := make([]string, 0, len(warns))
 	for _, w := range warns {
 		groups = append(groups, w.attrs["group"])
-		if w.msg != "invalid settings variables ignored: the group is stored already" {
+		if w.msg != "settings: invalid env ignored, group already stored" {
 			t.Errorf("warning %q", w.msg)
 		}
 	}

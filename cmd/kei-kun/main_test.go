@@ -45,11 +45,11 @@ func TestCommand(t *testing.T) {
 		out    string
 	}{
 		{"healthy", []string{"healthcheck"}, `{"at":"2026-12-11T11:59:50Z","gateway":"Ready"}`, 0, "healthy\n"},
-		{"no report", []string{"healthcheck"}, "", 1, "unhealthy: no health report yet (starting, or stopped)\n"},
-		{"stale", []string{"healthcheck"}, `{"at":"2026-12-11T11:58:00Z","gateway":"Ready"}`, 1, "unhealthy: health report is 2m0s old (hung?)\n"},
-		{"gateway down", []string{"healthcheck"}, `{"at":"2026-12-11T11:59:50Z","gateway":"Disconnected"}`, 1, "unhealthy: gateway Disconnected\n"},
+		{"no report", []string{"healthcheck"}, "", 1, "unhealthy: no health report (starting or stopped)\n"},
+		{"stale", []string{"healthcheck"}, `{"at":"2026-12-11T11:58:00Z","gateway":"Ready"}`, 1, "unhealthy: health report stale: 2m0s old\n"},
+		{"gateway down", []string{"healthcheck"}, `{"at":"2026-12-11T11:59:50Z","gateway":"Disconnected"}`, 1, "unhealthy: gateway: Disconnected\n"},
 		{"relative health file", []string{"healthcheck"}, "", 1, "unhealthy: HEALTH_FILE \"rel\": want an absolute path\n"},
-		{"unknown", []string{"serve"}, "", 2, "unknown command \"serve\"; the commands are healthcheck and settings\n"},
+		{"unknown", []string{"serve"}, "", 2, "unknown command \"serve\" (commands: healthcheck, settings)\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

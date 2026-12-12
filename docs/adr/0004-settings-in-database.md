@@ -530,3 +530,8 @@ anti-spam's health row keeps reporting its mode. Observers (`modlog`) have none.
   gone; moderators need a staff role. **Exempt roles** are per feature: an `exempt_roles` key
   (`settings.ExemptRoles`, checked with `core.CheckRoles`) whose members that feature skips like
   staff, without making them staff; anti-spam has the first (`ANTISPAM_EXEMPT_ROLE_IDS` seeds it).
+- 2026-12-12, `docs-wording`: user-facing text is terse and direct (repository `CLAUDE.md`,
+  Wording). The messages quoted above are superseded: the differing-variable warning is
+  `settings: env differs from stored value, ignored` with `fix` `kei-kun settings set <group> <key>
+  <value>` (no dashboard yet); `ErrNotSeeded` reads `settings not seeded (bot not started yet)`; the
+  CLI prints `<group> (<title>): not stored` and `no settings tables (bot not started yet)`.

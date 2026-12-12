@@ -25,8 +25,7 @@ const (
 	colorOrange = 0xE67E22
 	colorGrey   = 0x95A5A6
 
-	honeypotReason = "Honeypot: posted in the honeypot channel"
-	spamText       = "free nitro at example.com"
+	spamText = "free nitro at example.com"
 )
 
 func TestHoneypot(t *testing.T) {
@@ -61,29 +60,29 @@ func TestHoneypot(t *testing.T) {
 		{
 			name: "ban fails", action: ActionBan, fail: map[string]error{"AddBan": errBan},
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: ban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
+			wantTitle: "Honeypot: ban failed", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
 		},
 		{
 			name: "softban: ban fails, no unban", action: ActionSoftban, fail: map[string]error{"AddBan": errBan},
 			wantCalls: []string{"AddBan", "CreateMessage"},
-			wantTitle: "Honeypot: softban FAILED", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
+			wantTitle: "Honeypot: softban failed", wantColor: colorRed, wantError: errBan.Error(), wantErrs: 1,
 		},
 		{
 			// The member stays banned: the case records the ban, and the alert says the unban failed.
 			name: "softban: unban fails", action: ActionSoftban, fail: map[string]error{"DeleteBan": errBan},
 			wantCalls: []string{"AddBan", "DeleteBan", "CreateMessage"},
-			wantTitle: "Honeypot: banned, unban FAILED", wantColor: colorRed, wantError: "lift ban: " + errBan.Error(),
+			wantTitle: "Honeypot: banned, unban failed", wantColor: colorRed, wantError: "lift ban: " + errBan.Error(),
 			wantCase: true, wantCaseAction: ActionBan, wantErrs: 1,
 		},
 		{
 			name: "shadow ban", shadow: true, action: ActionBan,
 			wantCalls: []string{"CreateMessage"},
-			wantTitle: "[shadow] Honeypot: would ban", wantColor: colorGrey,
+			wantTitle: "Honeypot: ban skipped (shadow mode)", wantColor: colorGrey,
 		},
 		{
 			name: "shadow softban", shadow: true, action: ActionSoftban,
 			wantCalls: []string{"CreateMessage"},
-			wantTitle: "[shadow] Honeypot: would softban", wantColor: colorGrey,
+			wantTitle: "Honeypot: softban skipped (shadow mode)", wantColor: colorGrey,
 		},
 		{
 			name: "no alert channel", action: ActionBan, noAlert: true,
@@ -211,7 +210,7 @@ func checkHoneypotCalls(tb testing.TB, h *harness, want []string, act Action) {
 				tb.Errorf("ban = %+v", c)
 			}
 		case discordtest.MethodDeleteBan:
-			if act != ActionSoftban || c.GuildID != guildID || c.UserID != userID || c.Reason != "Honeypot softban: lift ban" {
+			if act != ActionSoftban || c.GuildID != guildID || c.UserID != userID || c.Reason != "Honeypot: softban, ban lifted" {
 				tb.Errorf("unban = %+v", c)
 			}
 		}

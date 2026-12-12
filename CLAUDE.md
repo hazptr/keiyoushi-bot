@@ -2,8 +2,8 @@
 
 A general-purpose, self-hosted Discord bot (moderation, logging, anti-spam), one server per
 deployment (`GUILD_ID`). Go + disgo, Postgres (pgx, goose), one binary in Docker. Overview and quick
-start: `README.md`; everything else is in `docs/`: architecture, development, configuration, code
-standard, one page per feature, ADRs.
+start: `README.md`; everything else is in `docs/`: setup, operations, architecture, development,
+configuration, code standard, one page per feature, ADRs.
 
 ## Before any feature or fix
 
@@ -26,6 +26,19 @@ The bot is for any server that self-hosts it. No server-specific names, IDs, cha
 wording, or assumptions in code, comments, user-facing text, tests or public docs: everything about
 a server is configuration (settings or environment). User-facing text (replies, alerts, audit-log
 reasons, setting labels and help) is neutral and professional.
+
+## Wording
+
+All user-facing text (bot replies, embeds, errors, operator log messages, CLI output, the
+dashboard) uses terse, direct language: name the thing and its state. No conversational phrasing,
+no explainer sentences, no instructions where a state will do. Log attribute keys don't change for
+wording. Docs stay plain and neutral: they describe the bot, not the reader's to-do list.
+
+- Replies to members are sentences and end with a period: `Not staff.`, `Expired.`
+- Titles, labels, fields and CLI lines don't: `Honeypot: banned`, `antispam saved: version 8`.
+- CLI errors and log messages are lowercase: `conflict: antispam is now version 8; nothing written`,
+  `settings: env differs from stored value, ignored`.
+- Status lines are `Label: value`: `Shadow mode: on`, `Cached messages: ~12`.
 
 ## Code standard
 

@@ -26,7 +26,7 @@ import (
 // TestMessageEventsKeepOrder sends each message's create, edit and delete back to back through
 // a host with real shards. Keyed by channel, they reach the cache in gateway order, so every
 // edit finds the created text and every delete the edited one. With slice 1's unordered
-// listeners an edit or delete could overtake its create and log "not in cache" (review item 3).
+// listeners an edit or delete could overtake its create and log "not cached" (review item 3).
 func TestMessageEventsKeepOrder(t *testing.T) {
 	t.Parallel()
 	const n = 40
@@ -129,7 +129,7 @@ func TestHealth(t *testing.T) {
 	h := newHarness(t, baseConfig())
 	m := h.svc.m
 	if got := m.Health(t.Context()); got.State != core.StateOK ||
-		!reflect.DeepEqual(got.Fields, []core.Field{{Name: "cached messages", Value: "not counted yet"}}) {
+		!reflect.DeepEqual(got.Fields, []core.Field{{Name: "Cached messages", Value: "not counted yet"}}) {
 		t.Errorf("before ANALYZE: %+v", got)
 	}
 	h.create(message(1, chanA, "a"))
@@ -138,7 +138,7 @@ func TestHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := m.Health(t.Context()); got.State != core.StateOK ||
-		!reflect.DeepEqual(got.Fields, []core.Field{{Name: "cached messages", Value: "~2"}}) {
+		!reflect.DeepEqual(got.Fields, []core.Field{{Name: "Cached messages", Value: "~2"}}) {
 		t.Errorf("after ANALYZE: %+v", got)
 	}
 	h.breakCache(t)

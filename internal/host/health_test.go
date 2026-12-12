@@ -39,7 +39,7 @@ func TestHealth(t *testing.T) {
 	if got[2].Module != "broken" || got[2].Health.State != core.StateDown {
 		t.Errorf("broken = %+v, want Down", got[2])
 	}
-	if got[3].Module != "router" || fmt.Sprint(got[3].Health.Fields) != "[{not found 0}]" {
+	if got[3].Module != "router" || fmt.Sprint(got[3].Health.Fields) != "[{Not found 0}]" {
 		t.Errorf("router = %+v, want a not found count", got[3])
 	}
 	if fmt.Sprint(ts.list()) != fmt.Sprint([]timeout{{at: clk.Now(), d: 2 * time.Second}, {at: clk.Now(), d: 2 * time.Second}}) {
@@ -66,7 +66,7 @@ func TestHealthShowsLongRunningCalls(t *testing.T) {
 		t.Errorf("fields after 9 s = %v, want none yet", f)
 	}
 	clk.Advance(6 * time.Second)
-	if f := healthOf(t, h, "slow").Health.Fields; fmt.Sprint(f) != "[{running GuildMessageCreate for 15 s}]" {
+	if f := healthOf(t, h, "slow").Health.Fields; fmt.Sprint(f) != "[{Running GuildMessageCreate for 15 s}]" {
 		t.Errorf("fields after 15 s = %v, want the running call", f)
 	}
 	close(release)

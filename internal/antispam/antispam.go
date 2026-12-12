@@ -107,11 +107,11 @@ func (s *Module) Limits() core.Limits { return core.Limits{Timeout: time.Minute}
 
 // Health implements core.Reporter: the mode it runs in.
 func (s *Module) Health(context.Context) core.Health {
-	mode := "live"
+	shadow := "off"
 	if s.settings.Current().Shadow {
-		mode = "shadow (only logs)"
+		shadow = "on"
 	}
-	return core.Health{Fields: []core.Field{{Name: "mode", Value: mode}}}
+	return core.Health{Fields: []core.Field{{Name: "Shadow mode", Value: shadow}}}
 }
 
 // detector returns the duplicate detector for cfg, starting a new one when cfg changed.
@@ -328,7 +328,7 @@ func (o honeypotOutcome) errText() string {
 func (s *Module) honeypot(ctx context.Context, cfg Settings, shared core.Shared, guildID snowflake.ID,
 	who sender, m discord.Message, act Action,
 ) error {
-	reason := "Honeypot: posted in the honeypot channel"
+	reason := honeypotReason
 	text, atts := contentOf(m), attachmentsOf(m)
 	hit := honeypotHit{
 		GuildID: guildID, UserID: who.User.ID, UserTag: who.User.Username, ChannelID: m.ChannelID,
@@ -393,11 +393,11 @@ func (o honeypotOutcome) alertErrText(messageID snowflake.ID) string {
 func honeypotTitle(act Action, shadow bool, out honeypotOutcome) string {
 	switch {
 	case shadow:
-		return "[shadow] Honeypot: would " + string(act)
+		return "Honeypot: " + string(act) + " skipped (shadow mode)"
 	case out.banErr != nil:
-		return "Honeypot: " + string(act) + " FAILED"
+		return "Honeypot: " + string(act) + " failed"
 	case out.unbanErr != nil:
-		return "Honeypot: banned, unban FAILED"
+		return "Honeypot: banned, unban failed"
 	case act == ActionSoftban:
 		return "Honeypot: softbanned"
 	}
@@ -426,7 +426,7 @@ func (s *Module) honeypotAct(ctx context.Context, cfg Settings, guildID, userID,
 	var errs []error
 	caseAction := act
 	if act == ActionSoftban {
-		if err := s.rest.DeleteBan(guildID, userID, rest.WithReason("Honeypot softban: lift ban"), rest.WithCtx(ctx)); err != nil {
+		if err := s.rest.DeleteBan(guildID, userID, rest.WithReason("Honeypot: softban, ban lifted"), rest.WithCtx(ctx)); err != nil {
 			out.unbanErr, caseAction = err, ActionBan
 			errs = append(errs, fmt.Errorf("honeypot softban of %d: lift ban: %w", userID, err))
 		}
@@ -443,8 +443,11 @@ func (s *Module) honeypotAct(ctx context.Context, cfg Settings, guildID, userID,
 	return out, errors.Join(errs...)
 }
 
+// honeypotReason is the audit-log and case reason of a honeypot action.
+const honeypotReason = "Honeypot: message in honeypot channel"
+
 func dupReason(channels int, window time.Duration) string {
-	return fmt.Sprintf("Anti-spam: same message in %d channels within %s", channels, window)
+	return fmt.Sprintf("Duplicate spam: same message in %d channels within %s", channels, window)
 }
 
 // duplicates times the user out, deletes the copies and alerts. Every failure is returned;
@@ -460,12 +463,12 @@ func (s *Module) duplicates(ctx context.Context, cfg Settings, shared core.Share
 	}
 	log.InfoContext(ctx, "duplicate spam", slog.String("key", v.Key), slog.Any("errors", out.errTexts))
 
-	title, color := "Anti-spam: cross-channel duplicates, timed out", discordfmt.ColorOrange
+	title, color := "Duplicate spam: timed out", discordfmt.ColorOrange
 	switch {
 	case cfg.Shadow:
-		title, color = "[shadow] Anti-spam: would time out and delete copies", discordfmt.ColorGrey
+		title, color = "Duplicate spam: timeout and deletes skipped (shadow mode)", discordfmt.ColorGrey
 	case out.timeoutFailed:
-		title = "Anti-spam: cross-channel duplicates, timeout FAILED"
+		title = "Duplicate spam: timeout failed"
 	}
 	var chans strings.Builder
 	for _, ch := range v.Channels {
@@ -551,7 +554,7 @@ func (s *Module) honeypotRepeat(ctx context.Context, cfg Settings, who sender, m
 	if cfg.Shadow {
 		return nil
 	}
-	err := s.rest.DeleteMessage(m.ChannelID, m.ID, rest.WithReason("Honeypot: posted in the honeypot channel"), rest.WithCtx(ctx))
+	err := s.rest.DeleteMessage(m.ChannelID, m.ID, rest.WithReason(honeypotReason), rest.WithCtx(ctx))
 	var re *rest.Error
 	if err == nil || (errors.As(err, &re) && re.Code == rest.JSONErrorCodeUnknownMessage) {
 		return nil

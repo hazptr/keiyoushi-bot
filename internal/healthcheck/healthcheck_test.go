@@ -49,8 +49,8 @@ func TestCheck(t *testing.T) {
 		{name: "report at the age limit", gateway: gateway.StatusReady, age: MaxAge},
 		{name: "report from the future", gateway: gateway.StatusReady, age: -2 * time.Second, want: "dated 2s in the future"},
 		{name: "stale report", gateway: gateway.StatusReady, age: MaxAge + time.Second, want: "1m1s old"},
-		{name: "gateway resuming", gateway: gateway.StatusResuming, want: "gateway Resuming"},
-		{name: "gateway disconnected", gateway: gateway.StatusDisconnected, want: "gateway Disconnected"},
+		{name: "gateway resuming", gateway: gateway.StatusResuming, want: "gateway: Resuming"},
+		{name: "gateway disconnected", gateway: gateway.StatusDisconnected, want: "gateway: Disconnected"},
 		{name: "module down", gateway: gateway.StatusReady, rows: down, want: "down: modlog: cache unreadable"},
 	}
 	for _, tt := range tests {
@@ -80,7 +80,7 @@ func TestCheckBadFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		filepath.Join(dir, "missing.json"): "no health report yet",
+		filepath.Join(dir, "missing.json"): "no health report (starting or stopped)",
 		garbage:                            "decode health report",
 		dir:                                "read health report",
 	} {

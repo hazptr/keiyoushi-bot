@@ -45,3 +45,8 @@ replaces.
 The dashboard is a React + TypeScript single-page app served by the bot from a directory in the image,
 with a Go JSON API, not Go templates with htmx ([ADR 0006](0006-dashboard-web-foundation.md)). The bot
 stays one Go binary and one deployable; the web build chain lives in `web/` and in the image build only.
+
+## Amendment (2026-12-12): shadow alert titles
+
+Shadow-mode alerts are titled `<feature>: <action> skipped (shadow mode)`, not `[shadow] would …`
+(repository `CLAUDE.md`, Wording).

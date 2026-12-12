@@ -127,7 +127,7 @@ func (e *entry[T]) register(ctx context.Context, reg *settings.Registry, get fun
 		return fmt.Errorf("register settings: %w", err)
 	}
 	if rep.SeedErr != nil {
-		log.WarnContext(ctx, "invalid settings variables ignored: the group is stored already",
+		log.WarnContext(ctx, "settings: invalid env ignored, group already stored",
 			slog.String("group", spec.Name), slog.Any("err", rep.SeedErr), slog.String("fix", fix(spec, "<key>")))
 	}
 	for _, key := range rep.Differs {
@@ -135,7 +135,7 @@ func (e *entry[T]) register(ctx context.Context, reg *settings.Registry, get fun
 		if v == "" {
 			continue // the seed's value was the default, not the environment's
 		}
-		log.WarnContext(ctx, "settings variable differs from the stored value and is ignored",
+		log.WarnContext(ctx, "settings: env differs from stored value, ignored",
 			slog.String("variable", v), slog.String("group", spec.Name), slog.String("key", key),
 			slog.String("fix", fix(spec, key)))
 	}
@@ -152,7 +152,7 @@ func (e *entry[T]) register(ctx context.Context, reg *settings.Registry, get fun
 			return fmt.Errorf("settings group %s: registered without a value or problems", spec.Name)
 		}
 		problems := qualify(spec.Name, rep.Problems)
-		log.ErrorContext(ctx, "stored settings invalid; their modules stay down until fixed and restarted",
+		log.ErrorContext(ctx, "settings: stored group invalid, modules down",
 			slog.String("group", spec.Name), slog.String("problems", joinProblems(problems)),
 			slog.String("fix", fix(spec, "<key>")))
 		*e.dst = group[T]{problems: problems}
@@ -187,10 +187,9 @@ func shadowAttr(g *settings.Group, snap settings.Doc) (slog.Attr, bool) {
 	return slog.Attr{}, false
 }
 
-// fix tells how to change one of spec's settings now that the database holds them.
+// fix is the command that changes one of spec's settings now that the database holds them.
 func fix[T core.Settings](spec settings.Spec[T], key string) string {
-	return fmt.Sprintf("change it on the dashboard's %s page or with: kei-kun settings set %s %s <value>",
-		spec.Title, spec.Name, key)
+	return fmt.Sprintf("kei-kun settings set %s %s <value>", spec.Name, key)
 }
 
 // qualify names each problem's field by group and key.

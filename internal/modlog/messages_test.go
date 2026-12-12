@@ -145,7 +145,7 @@ func TestEdit(t *testing.T) {
 	}{
 		{name: "cached, text changed", seed: true, wantBefore: "```\nold text\n```"},
 		{name: "cached, same text", seed: true, modify: func(m *discord.Message) { m.Content = "old text" }},
-		{name: "not cached, marked edited", wantBefore: "*(not in cache)*"},
+		{name: "not cached, marked edited", wantBefore: "*(not cached)*"},
 		{name: "not cached, not marked edited", modify: func(m *discord.Message) { m.EditedTimestamp = nil }},
 		// A pin or an unfurl of an old message: Discord resends its old edit time (review item 7).
 		{name: "not cached, edited long ago", modify: func(m *discord.Message) { m.EditedTimestamp = &longAgo }},
@@ -159,7 +159,7 @@ func TestEdit(t *testing.T) {
 		{name: "ignored channel", seed: true, notCached: true, modify: func(m *discord.Message) { m.ChannelID = ignoredCh }},
 		{name: "log channel", seed: true, notCached: true, modify: func(m *discord.Message) { m.ChannelID = messagesLog }},
 		{name: "message log off", seed: true, cfg: func(c *Config) { c.Channels.Messages = 0 }},
-		{name: "cache unavailable", breakCache: true, wantBefore: "*(not in cache)*", wantErrs: 1},
+		{name: "cache unavailable", breakCache: true, wantBefore: "*(not cached)*", wantErrs: 1},
 		{name: "post fails", seed: true, failPost: true, wantBefore: "```\nold text\n```", wantErrs: 1},
 	}
 	for _, tt := range tests {
@@ -249,7 +249,7 @@ func TestDelete(t *testing.T) {
 	t.Parallel()
 	cachedDesc := fmt.Sprintf("<@%d> %s (`%d`) in <#%d>, sent <t:%d:R>\n```\nbye now\n```",
 		authorID, authorEscaped, authorID, chanA, sentAt(1).Unix())
-	uncachedDesc := fmt.Sprintf("In <#%d>, sent <t:%d:R>. Not in cache.", chanA, sentAt(1).Unix())
+	uncachedDesc := fmt.Sprintf("<#%d> · sent <t:%d:R> · not cached", chanA, sentAt(1).Unix())
 	tests := []struct {
 		name       string
 		seed       func(m *discord.Message) // nil: not cached
@@ -356,7 +356,7 @@ func TestBulkDelete(t *testing.T) {
 		embeds: []discord.Embed{discord.NewEmbed().
 			WithTitle("Messages bulk deleted").
 			WithColor(colorRed).
-			WithDescription(fmt.Sprintf("4 messages in <#%d>, 3 of them cached (transcript attached).", chanA)).
+			WithDescription(fmt.Sprintf("4 messages in <#%d> · 3 cached", chanA)).
 			AddField("Authors", fmt.Sprintf("<@%d>: 2\n<@%d>: 1\n", authorID, author2ID), false)},
 		file: &discordtest.File{Name: fmt.Sprintf("bulk-delete-%d.txt", chanA), Content: transcript},
 	}
@@ -365,7 +365,7 @@ func TestBulkDelete(t *testing.T) {
 		embeds: []discord.Embed{discord.NewEmbed().
 			WithTitle("Messages bulk deleted").
 			WithColor(colorRed).
-			WithDescription(fmt.Sprintf("4 messages in <#%d>, 0 of them cached (transcript attached).", chanA))},
+			WithDescription(fmt.Sprintf("4 messages in <#%d> · 0 cached", chanA))},
 	}
 	tests := []struct {
 		name       string

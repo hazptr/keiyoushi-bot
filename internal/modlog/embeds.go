@@ -42,7 +42,7 @@ func humanSize(n int) string {
 // EditEmbed logs an edited message, cur being its new state. old is nil when the message
 // wasn't cached.
 func EditEmbed(old *CachedMessage, cur CachedMessage, jumpURL string, now time.Time) discord.Embed {
-	before := "*(not in cache)*"
+	before := "*(not cached)*"
 	if old != nil {
 		before = discordfmt.Quote(old.Content, maxFieldValue)
 	}
@@ -64,7 +64,7 @@ func DeleteEmbed(m *CachedMessage, channelID, messageID snowflake.ID, now time.T
 		WithFooterText(fmt.Sprintf("Message %d", messageID)).
 		WithTimestamp(now)
 	if m == nil {
-		return e.WithDescription(fmt.Sprintf("In <#%d>, sent %s. Not in cache.", channelID, discordfmt.Relative(messageID.Time())))
+		return e.WithDescription(fmt.Sprintf("<#%d> · sent %s · not cached", channelID, discordfmt.Relative(messageID.Time())))
 	}
 	e = e.WithDescription(fmt.Sprintf("%s in <#%d>, sent %s\n%s",
 		discordfmt.UserLine(m.AuthorID, m.AuthorTag), channelID, discordfmt.Relative(m.CreatedAt), discordfmt.Quote(m.Content, maxDescription-200)))
@@ -79,7 +79,7 @@ func BulkDeleteMessage(channelID snowflake.ID, ids []snowflake.ID, cached []Cach
 	e := discord.NewEmbed().
 		WithTitle("Messages bulk deleted").
 		WithColor(discordfmt.ColorRed).
-		WithDescription(fmt.Sprintf("%d messages in <#%d>, %d of them cached (transcript attached).",
+		WithDescription(fmt.Sprintf("%d messages in <#%d> · %d cached",
 			len(ids), channelID, len(cached))).
 		WithTimestamp(now)
 	authors := map[snowflake.ID]int{}
@@ -131,7 +131,7 @@ func JoinEmbed(u discord.User, now time.Time) discord.Embed {
 		AddField("Account created", fmt.Sprintf("%s (%s)", discordfmt.Full(created), discordfmt.Relative(created)), false).
 		WithTimestamp(now)
 	if now.Sub(created) < NewAccountAge {
-		e = e.WithColor(discordfmt.ColorOrange).AddField("New account", "Created less than 7 days ago", false)
+		e = e.WithColor(discordfmt.ColorOrange).AddField("New account", "Under 7 days old", false)
 	}
 	if u.Bot {
 		e = e.AddField("Bot", "yes", true)

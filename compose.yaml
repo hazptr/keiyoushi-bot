@@ -3,7 +3,7 @@ name: kei-kun
 services:
   postgres:
     # An exact version: a new major one can't read the old data directory (dump and restore,
-    # see the README's Backups).
+    # see docs/operations.md#postgres-version).
     image: postgres:17.12-trixie
     restart: unless-stopped
     environment:

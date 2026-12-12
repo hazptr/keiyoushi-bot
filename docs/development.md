@@ -9,7 +9,7 @@
   and sqlc with `go run` (cached after the first run; sqlc runs without cgo, so no C compiler).
 - `make hooks` once per clone to enable the pre-commit hook.
 
-To run the bot locally, see the README quick start; configuration is in [configuration.md](configuration.md).
+To run the bot locally, see [setup.md](setup.md); configuration is in [configuration.md](configuration.md).
 
 ## Make targets
 

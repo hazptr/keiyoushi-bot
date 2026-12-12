@@ -54,9 +54,9 @@ func parseID(s string) (snowflake.ID, error) {
 	case err != nil:
 		return 0, fmt.Errorf("not an ID: %w", err)
 	case id == 0:
-		return 0, errors.New("0 is not an ID; leave the variable empty for none")
+		return 0, errors.New("0: not an ID (empty for none)")
 	case uint64(id) > math.MaxInt64:
-		return 0, fmt.Errorf("%s is above the largest ID (%d)", s, int64(math.MaxInt64))
+		return 0, fmt.Errorf("%s: above the largest ID (%d)", s, int64(math.MaxInt64))
 	}
 	return id, nil
 }

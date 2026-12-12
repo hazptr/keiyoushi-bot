@@ -61,7 +61,7 @@ func (m *Module) Commands() []core.Command {
 	return []core.Command{{
 		Create: discord.SlashCommandCreate{
 			Name:        "status",
-			Description: "Show the bot's status",
+			Description: "Bot status",
 			Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
 		},
 		Mount: func(r handler.Router) { r.SlashCommand("/status", m.slash) },
@@ -78,7 +78,7 @@ func (m *Module) slash(_ discord.SlashCommandInteractionData, e *handler.Command
 	}
 	if !staff {
 		if err := e.CreateMessage(discord.NewMessageCreate().
-			WithContent("Only staff can use this command.").WithEphemeral(true)); err != nil {
+			WithContent("Not staff.").WithEphemeral(true)); err != nil {
 			return fmt.Errorf("refuse /status: %w", err)
 		}
 		return nil
@@ -136,16 +136,30 @@ func Embed(version string, started time.Time, ping time.Duration, rows []core.Mo
 	return e
 }
 
+// stateText is a row's state as /status shows it.
+func stateText(s core.State) string {
+	switch s {
+	case core.StateOK:
+		return "OK"
+	case core.StateDegraded:
+		return "Degraded"
+	case core.StateDown:
+		return "Down"
+	default:
+		return "Unknown"
+	}
+}
+
 // rowText is one row: its state and detail (escaped: it may quote an error), its own fields, and what the host counted (zero
 // counts left out).
 func rowText(r *core.ModuleHealth) string {
-	lines := []string{r.Health.State.String()}
+	lines := []string{stateText(r.Health.State)}
 	if r.Health.Detail != "" {
 		lines[0] += ": " + discordfmt.Escape(r.Health.Detail)
 	}
 	fields := make([]string, 0, len(r.Health.Fields))
 	for _, f := range r.Health.Fields {
-		fields = append(fields, f.Name+" "+f.Value)
+		fields = append(fields, f.Name+": "+f.Value)
 	}
 	if len(fields) > 0 {
 		lines = append(lines, strings.Join(fields, " · "))
@@ -155,16 +169,16 @@ func rowText(r *core.ModuleHealth) string {
 		name string
 		n    int64
 	}{
-		{"handled", r.Host.Handled},
-		{"errors", r.Host.Errors},
-		{"panics", r.Host.Panics},
-		{"queued", r.Host.Queued},
-		{"dropped", r.Host.Dropped},
-		{"discarded", r.Host.Discarded},
-		{"job restarts", r.Host.JobRestarts},
+		{"Handled", r.Host.Handled},
+		{"Errors", r.Host.Errors},
+		{"Panics", r.Host.Panics},
+		{"Queued", r.Host.Queued},
+		{"Dropped", r.Host.Dropped},
+		{"Discarded", r.Host.Discarded},
+		{"Job restarts", r.Host.JobRestarts},
 	} {
 		if s.n != 0 {
-			stats = append(stats, fmt.Sprintf("%s %d", s.name, s.n))
+			stats = append(stats, fmt.Sprintf("%s: %d", s.name, s.n))
 		}
 	}
 	if len(stats) > 0 {
