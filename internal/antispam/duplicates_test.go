@@ -130,7 +130,7 @@ func TestDuplicates(t *testing.T) {
 			}
 			until := checkDuplicateActions(t, h, ids)
 
-			// The case points at its alert once that is posted.
+			// The alert is the case's post; once sent, the case records it.
 			checkTimeoutCase(t, h, tt.wantCase, until, !tt.noAlert && !tt.alertFails)
 			if hits := h.hits(t); len(hits) != 0 {
 				t.Errorf("hits = %+v, want none", hits)
@@ -160,7 +160,11 @@ func TestDuplicates(t *testing.T) {
 			if tt.wantErrors != "" {
 				want = want.AddField("Errors", tt.wantErrors, false)
 			}
-			checkAlert(t, h, want, content, mentions)
+			caseTitle := ""
+			if tt.wantCase {
+				caseTitle = "Case 1: timeout"
+			}
+			checkAlert(t, h, want, caseTitle, content, mentions)
 		})
 	}
 }
@@ -326,8 +330,8 @@ func TestDuplicateRepeatsAndReset(t *testing.T) {
 		t.Errorf("deleted %v, want %v", deleted, want)
 	}
 	created := h.rest.Created()
-	if len(created) != 1 || created[0].Message.Embeds[0].Fields[1].Value != "4" ||
-		created[0].Message.Embeds[0].Fields[0].Value != fmt.Sprintf("<#%d> <#%d> <#%d> ", chanA, chanB, chanC) {
+	if len(created) != 1 || alertOf(created[0]).Fields[1].Value != "4" ||
+		alertOf(created[0]).Fields[0].Value != fmt.Sprintf("<#%d> <#%d> <#%d> ", chanA, chanB, chanC) {
 		t.Fatalf("alert = %+v", created)
 	}
 

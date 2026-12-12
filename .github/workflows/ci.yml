@@ -72,6 +72,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Service containers take no server flags; raise the connection limit as scripts/test-db.sh
+      # does (parallel tests each hold a pool) and restart.
+      - name: Raise Postgres max_connections
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG" psql -U postgres -qc 'ALTER SYSTEM SET max_connections = 300'
+          docker restart "$PG"
+          for i in $(seq 1 60); do docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q && exit 0; sleep 0.5; done
+          exit 1
       - name: go test -race
         run: go test -race -count=1 -shuffle=on ./...
 

@@ -132,9 +132,8 @@ func TestHoneypot(t *testing.T) {
 			if tt.wantCaseAction != ActionNone {
 				action = tt.wantCaseAction
 			}
-			// The case points at its alert once that is posted.
-			logged := tt.wantTitle != "" && tt.fail["CreateMessage"] == nil
-			caseID := checkHoneypotCase(t, h, tt.wantCase, action, m.ID, logged)
+			// The alert is the case's post; once sent, the case records it.
+			caseID := checkHoneypotCase(t, h, tt.wantCase, action, m.ID, !tt.noAlert && tt.fail["CreateMessage"] == nil)
 
 			var wantHits []hitRow
 			if tt.reject != "honeypot_hits" {
@@ -162,7 +161,11 @@ func TestHoneypot(t *testing.T) {
 			if tt.wantError != "" {
 				want = want.AddField("Error", tt.wantError, false)
 			}
-			checkAlert(t, h, want, "", &discord.AllowedMentions{})
+			caseTitle := ""
+			if tt.wantCase {
+				caseTitle = "Case 1: " + string(action)
+			}
+			checkAlert(t, h, want, caseTitle, "", &discord.AllowedMentions{})
 		})
 	}
 }
@@ -217,8 +220,9 @@ func checkHoneypotCalls(tb testing.TB, h *harness, want []string, act Action) {
 	}
 }
 
-// checkAlert checks the one message posted to the alert channel.
-func checkAlert(tb testing.TB, h *harness, want discord.Embed, content string, mentions *discord.AllowedMentions) {
+// checkAlert checks the one message posted to the alert channel: the alert, after the case's
+// embed titled caseTitle when the action opened a case ("" for none).
+func checkAlert(tb testing.TB, h *harness, want discord.Embed, caseTitle, content string, mentions *discord.AllowedMentions) {
 	tb.Helper()
 	created := h.rest.Created()
 	if len(created) != 1 {
@@ -234,10 +238,22 @@ func checkAlert(tb testing.TB, h *harness, want discord.Embed, content string, m
 	if !reflect.DeepEqual(c.Message.AllowedMentions, mentions) {
 		tb.Errorf("allowed mentions = %+v, want %+v", c.Message.AllowedMentions, mentions)
 	}
-	if len(c.Message.Embeds) != 1 || len(c.Files) != 0 {
-		tb.Fatalf("alert has %d embeds and %d files, want one embed", len(c.Message.Embeds), len(c.Files))
+	wantEmbeds := 1
+	if caseTitle != "" {
+		wantEmbeds = 2
 	}
-	checkEmbed(tb, c.Message.Embeds[0], want)
+	if len(c.Message.Embeds) != wantEmbeds || len(c.Files) != 0 {
+		tb.Fatalf("alert has %d embeds and %d files, want %d embeds", len(c.Message.Embeds), len(c.Files), wantEmbeds)
+	}
+	if caseTitle != "" && c.Message.Embeds[0].Title != caseTitle {
+		tb.Errorf("case embed title = %q, want %q", c.Message.Embeds[0].Title, caseTitle)
+	}
+	checkEmbed(tb, alertOf(c), want)
+}
+
+// alertOf is the alert embed of a posted message: its last, after the case's embed if any.
+func alertOf(c discordtest.Call) discord.Embed {
+	return c.Message.Embeds[len(c.Message.Embeds)-1]
 }
 
 func TestHoneypotAttachmentsAndEmptyText(t *testing.T) {
@@ -262,7 +278,7 @@ func TestHoneypotAttachmentsAndEmptyText(t *testing.T) {
 		WithColor(colorRed).
 		WithDescription(fmt.Sprintf("<@%d> spam\\_bot (`%d`) in <#%d>\n*(no text)*", userID, userID, honeypotCh)).
 		AddField("Attachments", "a.png https://cdn.example/a.png\nb.exe https://cdn.example/b.exe\n", false)
-	checkAlert(t, h, want, "", &discord.AllowedMentions{})
+	checkAlert(t, h, want, "Case 1: ban", "", &discord.AllowedMentions{})
 }
 
 // TestHoneypotBurstActsOnce: a burst of honeypot messages from one user gets one ban, case,
@@ -397,7 +413,7 @@ func TestHoneypotConcurrentBurstActsOnce(t *testing.T) {
 	}
 	wg.Wait()
 	close(verdicts)
-	h.svc.posts.Flush(t.Context())
+	h.svc.flush()
 
 	for v := range verdicts {
 		if v != core.Drop {
@@ -497,7 +513,7 @@ func TestForwardedMessages(t *testing.T) {
 			t.Fatalf("hits = %+v, want one with the forwarded text", hits)
 		}
 		created := h.rest.Created()
-		if len(created) != 1 || !strings.Contains(created[0].Message.Embeds[0].Description, spamText) {
+		if len(created) != 1 || !strings.Contains(alertOf(created[0]).Description, spamText) {
 			t.Errorf("alert = %+v, want the forwarded text", created)
 		}
 	})
@@ -515,7 +531,7 @@ func TestAlertEscapesNames(t *testing.T) {
 		t.Fatalf("posted %d messages, want 1", len(created))
 	}
 	want := fmt.Sprintf("<@%d> \\*\\*big\\*\\*\\_name (`%d`)", userID, userID)
-	if d := created[0].Message.Embeds[0].Description; !strings.HasPrefix(d, want) {
+	if d := alertOf(created[0]).Description; !strings.HasPrefix(d, want) {
 		t.Errorf("description = %q, want it to start with %q", d, want)
 	}
 }

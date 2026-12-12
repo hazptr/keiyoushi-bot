@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/hazptr/kei-kun/internal/core"
@@ -451,4 +452,145 @@ func field(h core.Health, name string) string {
 		}
 	}
 	return ""
+}
+
+// TestEnqueueEdit: an edit waits behind the posts queued before it, is never coalesced with
+// them, is built when it is sent and pings nobody unless it says so.
+func TestEnqueueEdit(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	p := logpost.New(r, fixedClock, slog.New(slog.DiscardHandler))
+	state := "queued"
+	p.Enqueue(t.Context(), 5, logpost.Post{Embeds: embeds(1)})
+	p.EnqueueEdit(t.Context(), 5, logpost.Edit{MessageID: 77, Update: func(context.Context) (discord.MessageUpdate, error) {
+		return discord.NewMessageUpdate().WithContent(state), nil
+	}})
+	p.Enqueue(t.Context(), 5, logpost.Post{Embeds: embeds(1)})
+	state = "sent"
+	p.Flush(t.Context())
+
+	if got, want := r.Methods(), []string{"CreateMessage", "UpdateMessage", "CreateMessage"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+	u := r.Updated()[0]
+	if u.ChannelID != 5 || u.MessageID != 77 || !u.HasDeadline {
+		t.Errorf("edit = %+v, want message 77 in channel 5 with a deadline", u)
+	}
+	if u.Update.Content == nil || *u.Update.Content != "sent" {
+		t.Errorf("edit content = %v, want the state when it was sent", u.Update.Content)
+	}
+	if !reflect.DeepEqual(u.Update.AllowedMentions, &discord.AllowedMentions{}) {
+		t.Errorf("allowed mentions = %+v, want none", u.Update.AllowedMentions)
+	}
+}
+
+func TestEnqueueEditDropped(t *testing.T) {
+	t.Parallel()
+	update := func(context.Context) (discord.MessageUpdate, error) { return discord.NewMessageUpdate(), nil }
+	for _, tt := range []struct {
+		name    string
+		channel snowflake.ID
+		edit    logpost.Edit
+	}{
+		{"log off", 0, logpost.Edit{MessageID: 1, Update: update}},
+		{"no message", 5, logpost.Edit{Update: update}},
+		{"no update", 5, logpost.Edit{MessageID: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := &discordtest.Rest{}
+			p := logpost.New(r, fixedClock, slog.New(slog.DiscardHandler))
+			p.EnqueueEdit(t.Context(), tt.channel, tt.edit)
+			p.Flush(t.Context())
+			if calls := r.Methods(); len(calls) != 0 {
+				t.Errorf("calls = %v, want none", calls)
+			}
+			if h := p.Health(t.Context()); h.State != core.StateOK || h.Fields[1].Value != "0" {
+				t.Errorf("health = %+v, want OK with nothing dropped", h)
+			}
+		})
+	}
+}
+
+// TestEditFailures: an edit that can't be built is skipped, one that fails or panics is
+// logged, and each counts as a failed message; the posts behind them still go out.
+func TestEditFailures(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	r.FailWhere(discordtest.MethodUpdateMessage, errors.New("404 Unknown Message"), func(c discordtest.Call) bool {
+		return c.MessageID == 2
+	})
+	var logs strings.Builder
+	p := logpost.New(r, fixedClock, slog.New(slog.NewTextHandler(&logs, nil)))
+	p.EnqueueEdit(t.Context(), 5, logpost.Edit{MessageID: 1, Update: func(context.Context) (discord.MessageUpdate, error) {
+		return discord.MessageUpdate{}, errors.New("no such case")
+	}})
+	p.EnqueueEdit(t.Context(), 5, logpost.Edit{MessageID: 2, Update: func(context.Context) (discord.MessageUpdate, error) {
+		return discord.NewMessageUpdate().WithContent("x"), nil
+	}})
+	p.EnqueueEdit(t.Context(), 5, logpost.Edit{MessageID: 3, Update: func(context.Context) (discord.MessageUpdate, error) {
+		panic("boom") //nolint:forbidigo // the panic under test
+	}})
+	p.Enqueue(t.Context(), 5, logpost.Post{Content: "after"})
+	p.Flush(t.Context())
+
+	if got, want := r.Methods(), []string{"UpdateMessage", "CreateMessage"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+	for _, msg := range []string{"build log edit", "edit log", "edit log panicked"} {
+		if !strings.Contains(logs.String(), `msg="`+msg+`"`) {
+			t.Errorf("no %q record in:\n%s", msg, logs.String())
+		}
+	}
+	h := p.Health(t.Context())
+	if h.Fields[2].Value != "1" || h.Fields[3].Value != "3" {
+		t.Errorf("health fields = %+v, want 1 sent and 3 failed", h.Fields)
+	}
+}
+
+// TestEditGone: Discord's Unknown Message runs OnGone and is logged, but is no failure.
+func TestEditGone(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	r.Fail(discordtest.MethodUpdateMessage, &rest.Error{Code: rest.JSONErrorCodeUnknownMessage, Message: "Unknown Message"})
+	var logs strings.Builder
+	p := logpost.New(r, fixedClock, slog.New(slog.NewTextHandler(&logs, nil)))
+	gone := 0
+	p.EnqueueEdit(t.Context(), 5, logpost.Edit{
+		MessageID: 7,
+		Update:    func(context.Context) (discord.MessageUpdate, error) { return discord.NewMessageUpdate(), nil },
+		OnGone:    func(context.Context) { gone++ },
+	})
+	p.Flush(t.Context())
+	if gone != 1 {
+		t.Errorf("OnGone ran %d times, want 1", gone)
+	}
+	if !strings.Contains(logs.String(), `level=WARN msg="edit log: message gone"`) {
+		t.Errorf("no warning in:\n%s", logs.String())
+	}
+	if h := p.Health(t.Context()); h.State != core.StateOK || h.Fields[3].Value != "0" {
+		t.Errorf("health = %+v, want OK with no failed message", h)
+	}
+}
+
+// TestFollowUpWhileClosing: a post's OnPosted may queue a follow-up while Close drains; the
+// drain sends it. Other posts offered after Close are dropped.
+func TestFollowUpWhileClosing(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	p := logpost.New(r, fixedClock, slog.New(slog.DiscardHandler))
+	p.Enqueue(t.Context(), 5, logpost.Post{Content: "first", OnPosted: func(ctx context.Context, id snowflake.ID) {
+		p.EnqueueEdit(ctx, 5, logpost.Edit{MessageID: id, Update: func(context.Context) (discord.MessageUpdate, error) {
+			return discord.NewMessageUpdate().WithContent("edited"), nil
+		}})
+	}})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := p.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.Enqueue(t.Context(), 5, logpost.Post{Content: "late"})
+	if got, want := r.Methods(), []string{"CreateMessage", "UpdateMessage"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
 }

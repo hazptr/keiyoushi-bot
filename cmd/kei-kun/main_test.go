@@ -136,8 +136,13 @@ func TestBuildHost(t *testing.T) {
 	if err := h.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if cmds := h.Commands(); len(cmds) != 1 || cmds[0].CommandName() != "status" {
-		t.Errorf("commands = %+v, want /status", cmds)
+	created := h.Commands()
+	cmds := make([]string, 0, len(created))
+	for _, c := range created {
+		cmds = append(cmds, c.CommandName())
+	}
+	if want := []string{"case", "history", "status"}; !slices.Equal(cmds, want) {
+		t.Errorf("commands = %v, want %v", cmds, want)
 	}
 	rows := h.Health(t.Context())
 	names := make([]string, 0, len(rows))
@@ -147,7 +152,7 @@ func TestBuildHost(t *testing.T) {
 			t.Errorf("%s: %+v", row.Module, row.Health)
 		}
 	}
-	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
+	if want := []string{"logpost", "modlog", "antispam", "mod", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
 		t.Errorf("health rows = %v, want %v", names, want)
 	}
 	stopHost(t, h, posts)
@@ -161,7 +166,7 @@ func TestBuildHost(t *testing.T) {
 
 // TestModulesThroughHost drives the real modlog and antispam modules through the host main
 // builds, with settings seeded from the environment and real shards and the logpost job: a
-// honeypot message bans and alerts, and a deleted message is logged with its cached text.
+// honeypot message bans, opens a case and alerts, and a deleted message is logged with its cached text.
 func TestModulesThroughHost(t *testing.T) {
 	t.Parallel()
 	const (
@@ -221,7 +226,7 @@ func TestModulesThroughHost(t *testing.T) {
 			got[call.ChannelID] = append(got[call.ChannelID], e.Title)
 		}
 	}
-	want := map[snowflake.ID][]string{messages: {"Message deleted"}, mod: {"Honeypot: banned"}}
+	want := map[snowflake.ID][]string{messages: {"Message deleted"}, mod: {"Case 1: ban", "Honeypot: banned"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("posts = %v, want %v", got, want)
 	}

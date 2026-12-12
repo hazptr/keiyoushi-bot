@@ -51,10 +51,11 @@ type identity interface {
 	ID() snowflake.ID
 }
 
-// caseService opens moderation cases and records where they were logged (cases.Service).
+// caseService opens moderation cases and posts them, with their alert, to the mod log
+// (cases.Service).
 type caseService interface {
 	Create(ctx context.Context, q db.DBTX, c cases.New) (cases.Case, error)
-	SetLogMessage(ctx context.Context, q db.DBTX, caseID int64, channelID, messageID snowflake.ID) error
+	Post(ctx context.Context, caseID int64, with logpost.Post)
 }
 
 // poster posts alerts (logpost.Poster).
@@ -358,7 +359,7 @@ func (s *Module) honeypot(ctx context.Context, cfg Settings, shared core.Shared,
 		WithTitle(honeypotTitle(act, cfg.Shadow, out)).
 		WithColor(discordfmt.ColorRed).
 		WithDescription(fmt.Sprintf("%s in <#%d>\n%s", discordfmt.UserLine(who.User.ID, who.User.Username), m.ChannelID,
-			discordfmt.Quote(text, 3500))).
+			discordfmt.Quote(text, quoteLimit(hit.CaseID, 3500)))).
 		WithTimestamp(s.now())
 	if cfg.Shadow {
 		e = e.WithColor(discordfmt.ColorGrey)
@@ -477,7 +478,7 @@ func (s *Module) duplicates(ctx context.Context, cfg Settings, shared core.Share
 	e := discord.NewEmbed().
 		WithTitle(title).
 		WithColor(color).
-		WithDescription(discordfmt.UserLine(who.User.ID, who.User.Username) + "\n" + discordfmt.Quote(contentOf(m), 3000))
+		WithDescription(discordfmt.UserLine(who.User.ID, who.User.Username) + "\n" + discordfmt.Quote(contentOf(m), quoteLimit(out.caseID, 3000)))
 	e = withApp(e, who).
 		AddField("Channels", discordfmt.Truncate(chans.String(), 1024), false).
 		AddField("Copies", strconv.Itoa(len(v.Messages)), true).
@@ -496,7 +497,7 @@ func (s *Module) duplicates(ctx context.Context, cfg Settings, shared core.Share
 
 // dupOutcome is what a live duplicate action did.
 type dupOutcome struct {
-	caseID        int64
+	caseID        int64 // 0 if no case was opened
 	timeoutFailed bool
 	errTexts      []string // Discord's refusals, as the alert lists them
 	errs          []error
@@ -576,8 +577,22 @@ func (s *Module) lateCopy(ctx context.Context, cfg Settings, who sender, m disco
 	return nil
 }
 
-// alert posts e to the mod log, pinging role unless it is zero. Once posted, the case (if
-// caseID isn't zero) records the alert as its log message.
+// withCaseQuote is the most message text an alert quotes when it goes out with its case's
+// embed: the two share Discord's 6000 characters per message, and the case's reason may later
+// be edited up to 1024 (TestAlertWithCaseFits).
+const withCaseQuote = 2400
+
+// quoteLimit is how much message text an alert quotes: limit alone, less with a case.
+func quoteLimit(caseID int64, limit int) int {
+	if caseID != 0 {
+		return min(limit, withCaseQuote)
+	}
+	return limit
+}
+
+// alert posts e to the mod log, pinging role unless it is zero. With a case (caseID not 0) the
+// alert goes out as the case's post (cases.Service.Post): one message with the case's embed
+// first; otherwise (shadow mode, a failed action) on its own.
 func (s *Module) alert(ctx context.Context, channelID snowflake.ID, e discord.Embed, role snowflake.ID, caseID int64) {
 	p := logpost.Post{Embeds: []discord.Embed{e}}
 	if role != 0 {
@@ -585,11 +600,8 @@ func (s *Module) alert(ctx context.Context, channelID snowflake.ID, e discord.Em
 		p.AllowedMentions = &discord.AllowedMentions{Roles: []snowflake.ID{role}}
 	}
 	if caseID != 0 {
-		p.OnPosted = func(ctx context.Context, messageID snowflake.ID) {
-			if err := s.cases.SetLogMessage(ctx, s.db, caseID, channelID, messageID); err != nil {
-				s.log.ErrorContext(ctx, "record case log message", slog.Int64("case", caseID), slog.Any("err", err))
-			}
-		}
+		s.cases.Post(ctx, caseID, p)
+		return
 	}
 	s.posts.Enqueue(ctx, channelID, p)
 }

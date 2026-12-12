@@ -151,9 +151,10 @@ func newHarness(tb testing.TB, cfg Config) *harness {
 		Dup: cfg.Dup, DupMinTextLen: cfg.DupMinTextLen, DupTimeout: cfg.DupTimeout, AlertRoleID: cfg.AlertRoleID,
 	}
 	shared := core.Shared{StaffRoles: cfg.StaffRoles, Logs: core.LogChannels{Mod: cfg.AlertChannel}}
-	m := New(core.Fixed(settings), core.Fixed(shared), pool, cases.NewService(), r, c.Caches, c, posts, tc.now, log)
+	m := New(core.Fixed(settings), core.Fixed(shared), pool, cases.NewService(pool, core.Fixed(shared), posts, log), r,
+		c.Caches, c, posts, tc.now, log)
 	return &harness{
-		svc:    newDispatcher(tb, cfg.GuildID, m, posts, log),
+		svc:    newDispatcher(tb, cfg.GuildID, m, log, posts),
 		rest:   r,
 		client: c,
 		db:     pool,
@@ -168,10 +169,10 @@ type dispatcher struct {
 	tb    testing.TB
 	m     *Module
 	host  *host.Host
-	posts *logpost.Poster
+	posts []*logpost.Poster
 }
 
-func newDispatcher(tb testing.TB, guildID snowflake.ID, m *Module, posts *logpost.Poster, log *slog.Logger) *dispatcher {
+func newDispatcher(tb testing.TB, guildID snowflake.ID, m *Module, log *slog.Logger, posts ...*logpost.Poster) *dispatcher {
 	tb.Helper()
 	h := host.New(host.Config{GuildID: guildID, Intents: gateway.IntentGuildMessages, Inline: true}, log)
 	if err := h.Register(m); err != nil {
@@ -194,7 +195,14 @@ func newDispatcher(tb testing.TB, guildID snowflake.ID, m *Module, posts *logpos
 // OnEvent runs ev through the host and sends what it posted.
 func (d *dispatcher) OnEvent(ev bot.Event) {
 	d.host.OnEvent(ev)
-	d.posts.Flush(d.tb.Context())
+	d.flush()
+}
+
+// flush sends what the module and its cases posted.
+func (d *dispatcher) flush() {
+	for _, p := range d.posts {
+		p.Flush(d.tb.Context())
+	}
 }
 
 // send delivers m as a MESSAGE_CREATE.

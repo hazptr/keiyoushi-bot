@@ -3,3 +3,28 @@
 //   sqlc v1.31.1
 
 package queries
+
+import (
+	"time"
+)
+
+type Case struct {
+	ID             int64
+	GuildID        int64
+	Number         int32
+	Action         string
+	TargetID       int64
+	ModeratorID    int64
+	Reason         *string
+	Source         string
+	CreatedAt      time.Time
+	ExpiresAt      *time.Time
+	LogChannelID   *int64
+	LogMessageID   *int64
+	LogExtra       []byte
+	ReasonEditedBy *int64
+	ReasonEditedAt *time.Time
+	Active         bool
+	AuditEntryID   *int64
+	Extra          []byte
+}

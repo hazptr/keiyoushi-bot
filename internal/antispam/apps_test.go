@@ -119,7 +119,7 @@ func TestUserInstalledApps(t *testing.T) {
 			if len(tt.wantCalls) == 0 || tt.wantCalls[len(tt.wantCalls)-1] != "CreateMessage" {
 				return
 			}
-			embed := h.rest.Created()[0].Message.Embeds[0]
+			embed := alertOf(h.rest.Created()[0])
 			wantDesc := fmt.Sprintf("<@%d> spam\\_bot (`%d`) in <#%d>", userID, userID, honeypotCh)
 			if embed.Description[:len(wantDesc)] != wantDesc {
 				t.Errorf("description = %q, want it to name the installing user", embed.Description)
@@ -146,7 +146,7 @@ func TestUserInstalledAppDeleteFails(t *testing.T) {
 	if n := h.logs.errors(); n != 1 {
 		t.Errorf("error logs = %d, want 1", n)
 	}
-	embed := h.rest.Created()[0].Message.Embeds[0]
+	embed := alertOf(h.rest.Created()[0])
 	if embed.Title != "Honeypot: banned" {
 		t.Errorf("title = %q", embed.Title)
 	}

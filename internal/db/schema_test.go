@@ -271,6 +271,24 @@ func TestCasesAuditEntry(t *testing.T) {
 	})
 }
 
+// TestCasesPairs: a case's post is a channel and a message, and a reason edit a who and a when;
+// neither half is stored alone.
+func TestCasesPairs(t *testing.T) {
+	t.Parallel()
+	const c = `INSERT INTO cases (guild_id, number, action, target_id, moderator_id, log_channel_id, log_message_id,
+		reason_edited_by, reason_edited_at) VALUES `
+	runSteps(t, []step{
+		{"neither", c + `(1, 1, 'warn', 10, 20, NULL, NULL, NULL, NULL)`, ""},
+		{"both", c + `(1, 2, 'warn', 10, 20, 30, 40, 50, now())`, ""},
+		{"channel without message", c + `(1, 3, 'warn', 10, 20, 30, NULL, NULL, NULL)`, checkViolation},
+		{"message without channel", c + `(1, 4, 'warn', 10, 20, NULL, 40, NULL, NULL)`, checkViolation},
+		{"editor without time", c + `(1, 5, 'warn', 10, 20, NULL, NULL, 50, NULL)`, checkViolation},
+		{"time without editor", c + `(1, 6, 'warn', 10, 20, NULL, NULL, NULL, now())`, checkViolation},
+		{"log detail not a list", `INSERT INTO cases (guild_id, number, action, target_id, moderator_id, log_extra)
+			VALUES (1, 7, 'warn', 10, 20, '{}')`, checkViolation},
+	})
+}
+
 // TestSchemaShape pins columns and indexes removed on purpose: derived or per-message state
 // isn't stored, and the message cache keeps only the indexes its queries use.
 func TestSchemaShape(t *testing.T) {

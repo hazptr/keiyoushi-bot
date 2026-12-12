@@ -60,10 +60,11 @@ honeypot, unless the thread was unarchived before the message arrived.
 | 2a | Message posted through a user-installed app: delete it (same reason), since the ban's deleted history covers only the member's own messages. | nothing |
 | 3 | If the ban succeeded: open a case (action `ban`/`softban`, source `antispam`, moderator = the bot, `extra.honeypot_message_id`). If a softban's unban failed, the member stays banned and the case says `ban`. | nothing |
 | 4 | Record the hit in `honeypot_hits` (content, attachments, action, shadow flag, error text, case ID). The action is `ban` when a softban's unban failed, as in the case. | same, with `shadow = true` |
-| 5 | Post an alert to the mod log channel; once posted, the case records it as its log message. | same, titled `… skipped (shadow mode)` |
+| 5 | Post an alert to the mod log channel. With a case open, the alert is the case's post: one message with the case embed first ([cases.md](cases.md#mod-log-posts)). | same, titled `… skipped (shadow mode)` |
 
 The alert shows the sender (mention, username with Markdown escaped, ID), the channel, the message text in a code block (up
-to 3500 characters) and an *Attachments* field with each file name and URL.
+to 3500 characters, 2400 when the alert carries a case, so the message stays within Discord's 6000
+characters even after a reason edit) and an *Attachments* field with each file name and URL.
 
 | Outcome | Alert title | Colour |
 |---|---|---|
@@ -104,9 +105,9 @@ On a trigger:
 | 1 | Time the author out for `DUPLICATE_TIMEOUT`. Reason: `Duplicate spam: same message in N channels within W`. | nothing |
 | 2 | If the timeout succeeded: open a `timeout` case (source `antispam`, `expires_at` set). | nothing |
 | 3 | Delete every tracked copy carrying the key (including repeats in the same channel), whether or not the timeout worked. | nothing |
-| 4 | Post an alert to the mod log channel, pinging `ANTISPAM_ALERT_ROLE_ID` if set; once posted, the case records it as its log message. | same, titled `… skipped (shadow mode)`, no ping |
+| 4 | Post an alert to the mod log channel, pinging `ANTISPAM_ALERT_ROLE_ID` if set. With a case open, the alert is the case's post, as for the honeypot. | same, titled `… skipped (shadow mode)`, no ping |
 
-The alert shows the sender (name escaped), the triggering message's text (up to 3000 characters), the
+The alert shows the sender (name escaped), the triggering message's text (up to 3000 characters, 2400 with a case), the
 channels, the number of copies, the timeout length and, if any step failed, an *Errors* field listing
 each failure. Live title `Duplicate spam: timed out` (orange), or `Duplicate spam: timeout failed` when the
 timeout failed; shadow title `Duplicate spam: timeout and deletes skipped (shadow mode)` (grey).
@@ -161,8 +162,9 @@ role is at or above the bot's.
 - A failed timeout or delete (late copies included) is logged at error level and, for a run, listed in
   the alert's *Errors* field. Nothing is retried.
 - A failed case insert or `honeypot_hits` insert is logged at error level; the action and the alert still
-  go ahead. All failures of one message are logged together, once. A case whose log message can't be
-  recorded after its alert is posted is logged at error level on its own.
+  go ahead (the alert on its own, with no case). All failures of one message are logged together, once.
+  Recording the post on the case, and later edits of it, are the `cases` service's
+  ([cases.md](cases.md#failure-behaviour)).
 - Alerts are queued for the mod log channel and posted in order (see
   [logging.md](logging.md#posting)). With no mod log channel configured, actions still happen and only the
   process log records them. A failed alert post is logged at error level.

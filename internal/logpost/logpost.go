@@ -3,8 +3,9 @@
 // Features hand it a Post with Enqueue and return; posting happens later, on logpost's own
 // senders, one per channel, so a busy log channel (Discord serialises each channel's bucket)
 // never holds up a module. Each channel has a FIFO of up to 1000 posts; consecutive posts that
-// are embeds only are coalesced into messages of up to 10 embeds. Failures are logged and
-// counted here, not returned.
+// are embeds only are coalesced into messages of up to 10 embeds. An edit of a message sent
+// earlier (EnqueueEdit) waits in the same queue, so it follows the posts queued before it.
+// Failures are logged and counted here, not returned.
 //
 // The Poster is a module: its job gives the senders their context, and its health shows what is
 // queued, sent, failed and dropped. It keeps accepting posts after that job's context ends,
@@ -54,19 +55,40 @@ type Post struct {
 	AllowedMentions *discord.AllowedMentions
 	// OnPosted, if set, gets the ID of the first message sent for this post.
 	OnPosted func(ctx context.Context, messageID snowflake.ID)
+
+	edit *Edit // set for an edit queued by EnqueueEdit; the fields above are then unused
 }
 
-func (p *Post) empty() bool { return p.Content == "" && len(p.Embeds) == 0 && len(p.Files) == 0 }
+// Edit changes a message sent earlier in a log channel, such as a case's post after its reason
+// changed.
+type Edit struct {
+	MessageID snowflake.ID
+	// Update builds the change when the edit is sent rather than when it is queued, so when
+	// several edits of one message are queued the last one sent shows the latest state,
+	// whatever order they were queued in. An error skips the edit, counted as a failed message.
+	Update func(ctx context.Context) (discord.MessageUpdate, error)
+	// OnGone, if set, runs when Discord says the message no longer exists (deleted by hand).
+	// That is logged, not counted as a failure: there is nothing left to edit.
+	OnGone func(ctx context.Context)
+}
+
+func (p *Post) empty() bool {
+	if p.edit != nil {
+		return p.edit.MessageID == 0 || p.edit.Update == nil
+	}
+	return p.Content == "" && len(p.Embeds) == 0 && len(p.Files) == 0
+}
 
 // coalescable reports whether p may share a message with its neighbours: embeds only, no more
 // than fit in one message, and nothing that needs its own message.
 func (p *Post) coalescable() bool {
-	return p.Content == "" && len(p.Files) == 0 && p.AllowedMentions == nil && p.OnPosted == nil &&
+	return p.edit == nil && p.Content == "" && len(p.Files) == 0 && p.AllowedMentions == nil && p.OnPosted == nil &&
 		len(p.Embeds) > 0 && len(p.Embeds) <= maxEmbeds
 }
 
 type sender interface {
 	CreateMessage(channelID snowflake.ID, mc discord.MessageCreate, opts ...rest.RequestOpt) (*discord.Message, error)
+	UpdateMessage(channelID, messageID snowflake.ID, mu discord.MessageUpdate, opts ...rest.RequestOpt) (*discord.Message, error)
 }
 
 // channel is one log channel's queue.
@@ -190,7 +212,22 @@ func (p *Poster) signal() {
 // (shutdown) is not accepted, but one whose ctx only ran out of time is, so a handler whose call
 // timed out (a ban stuck on a rate limit) still gets its alert out. A full queue (1000 posts) or a
 // closed Poster drops the post, counted and warned about at most once a minute.
+//
+// After Close, a post for a channel whose sender is running is still accepted: a post's
+// OnPosted may queue a follow-up (a case post's catch-up edit), and the drain sends it.
 func (p *Poster) Enqueue(ctx context.Context, channelID snowflake.ID, post Post) {
+	p.enqueue(ctx, channelID, post)
+}
+
+// EnqueueEdit queues e for channelID, behind the posts queued there before it, and returns. An
+// edit of a zero message, or without Update, is dropped; otherwise it is accepted or dropped
+// like a post (Enqueue). It is never coalesced, and its message counts as sent or failed; one
+// Discord no longer has (Edit.OnGone) counts as neither.
+func (p *Poster) EnqueueEdit(ctx context.Context, channelID snowflake.ID, e Edit) {
+	p.enqueue(ctx, channelID, Post{edit: &e})
+}
+
+func (p *Poster) enqueue(ctx context.Context, channelID snowflake.ID, post Post) {
 	if channelID == 0 || post.empty() {
 		return
 	}
@@ -206,7 +243,7 @@ func (p *Poster) Enqueue(ctx context.Context, channelID snowflake.ID, post Post)
 	case errors.Is(ctx.Err(), context.Canceled):
 		p.dropLocked(ctx, "context cancelled")
 		return
-	case p.closed:
+	case p.closed && !c.sending:
 		p.dropLocked(ctx, "closed")
 		return
 	case len(c.posts) >= maxQueue:
@@ -303,6 +340,9 @@ func embedChars(embeds []discord.Embed) int {
 // send posts one Post, split into messages of 10 embeds. A failed message is logged and the
 // rest of the post still goes out. It reports whether every message went out.
 func (p *Poster) send(ctx context.Context, channelID snowflake.ID, post Post) bool {
+	if post.edit != nil {
+		return p.sendEdit(ctx, channelID, *post.edit)
+	}
 	mentions := post.AllowedMentions
 	if mentions == nil {
 		mentions = &discord.AllowedMentions{}
@@ -348,6 +388,49 @@ func (p *Poster) sendMessage(ctx context.Context, channelID snowflake.ID, mc dis
 	}
 	if onPosted != nil {
 		onPosted(ctx, msg.ID)
+	}
+	p.record("")
+	return true
+}
+
+// sendEdit builds and sends one edit. A failure to build or send it is logged and counted like
+// a failed message, as is a panic.
+func (p *Poster) sendEdit(ctx context.Context, channelID snowflake.ID, e Edit) (ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			p.record(fmt.Sprintf("panic: %v", r))
+			p.log.ErrorContext(ctx, "edit log panicked", slog.Uint64("channel", uint64(channelID)),
+				slog.Uint64("message", uint64(e.MessageID)), slog.Any("panic", r), slog.String("stack", string(debug.Stack())))
+			ok = false
+		}
+	}()
+	mu, err := e.Update(ctx)
+	if err != nil {
+		p.record(err.Error())
+		p.log.ErrorContext(ctx, "build log edit", slog.Uint64("channel", uint64(channelID)),
+			slog.Uint64("message", uint64(e.MessageID)), slog.Any("err", err))
+		return false
+	}
+	if mu.AllowedMentions == nil {
+		mu.AllowedMentions = &discord.AllowedMentions{}
+	}
+	_, err = p.rest.UpdateMessage(channelID, e.MessageID, mu, rest.WithCtx(ctx))
+	var re *rest.Error
+	if errors.As(err, &re) && re.Code == rest.JSONErrorCodeUnknownMessage {
+		p.log.WarnContext(ctx, "edit log: message gone", slog.Uint64("channel", uint64(channelID)),
+			slog.Uint64("message", uint64(e.MessageID)))
+		if e.OnGone != nil {
+			e.OnGone(ctx)
+		}
+		return true
+	}
+	if err != nil {
+		p.record(err.Error())
+		p.log.ErrorContext(ctx, "edit log", slog.Uint64("channel", uint64(channelID)),
+			slog.Uint64("message", uint64(e.MessageID)), slog.Any("err", err))
+		return false
 	}
 	p.record("")
 	return true
@@ -438,7 +521,8 @@ func (p *Poster) discard() int {
 }
 
 // Health implements core.Reporter: posts queued and dropped, messages sent and failed (a post
-// can take several messages, several coalesced posts one). Degraded while posts were dropped in
+// can take several messages, several coalesced posts one; an edit counts as one, and queued
+// and dropped edits count as posts). Degraded while posts were dropped in
 // the last minute, with the latest reason, or the latest message failed.
 func (p *Poster) Health(ctx context.Context) core.Health {
 	p.mu.Lock()

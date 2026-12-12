@@ -10,11 +10,12 @@ password=test
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
+# max_connections: parallel tests each hold a pool, and the default 100 runs out on many cores.
 docker run -d --rm --name "$name" \
 	-e POSTGRES_PASSWORD="$password" \
 	-p 127.0.0.1::5432 \
 	--tmpfs /var/lib/postgresql/data \
-	"$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
+	"$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300 >/dev/null
 
 # The image's init run starts a temporary server on the Unix socket only, so a TCP check
 # answers only once the real server is up.

@@ -33,6 +33,7 @@ import (
 	"github.com/hazptr/kei-kun/internal/healthcheck"
 	"github.com/hazptr/kei-kun/internal/host"
 	"github.com/hazptr/kei-kun/internal/logpost"
+	"github.com/hazptr/kei-kun/internal/mod"
 	"github.com/hazptr/kei-kun/internal/modlog"
 	"github.com/hazptr/kei-kun/internal/settings"
 	"github.com/hazptr/kei-kun/internal/status"
@@ -198,6 +199,8 @@ func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Clie
 	posts := logpost.New(client.Rest, time.Now, log)
 	mods := []core.Module{posts}
 	var chain []core.Trigger
+	// With shared invalid the modules that open or show cases are down, so cs posts nothing.
+	cs := cases.NewService(pool, orEmpty(set.shared.src), posts, log)
 	if p := slices.Concat(set.shared.problems, set.modlog.problems); len(p) > 0 {
 		mods = append(mods, settings.Unavailable("modlog", p))
 	} else {
@@ -207,20 +210,21 @@ func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Clie
 	if p := slices.Concat(set.shared.problems, set.antispam.problems); len(p) > 0 {
 		mods = append(mods, settings.Unavailable("antispam", p))
 	} else {
-		as := antispam.New(set.antispam.src, set.shared.src, pool, cases.NewService(), client.Rest, client.Caches,
+		as := antispam.New(set.antispam.src, set.shared.src, pool, cs, client.Rest, client.Caches,
 			client, posts, time.Now, log)
 		mods = append(mods, as)
 		chain = append(chain, as)
+	}
+	if p := set.shared.problems; len(p) > 0 {
+		mods = append(mods, settings.Unavailable("mod", p))
+	} else {
+		mods = append(mods, mod.New(pool, cs, set.shared.src, client.Caches, log))
 	}
 
 	h := host.New(host.Config{GuildID: cfg.GuildID, Intents: intents}, log)
 	// /status stays up with an invalid shared group: then only the owner and Administrators are
 	// staff, so the problem can still be seen.
-	staffSrc := set.shared.src
-	if staffSrc == nil {
-		staffSrc = core.Fixed(core.Shared{})
-	}
-	st := status.New(version, time.Now(), h, gw, staffSrc, client.Caches)
+	st := status.New(version, time.Now(), h, gw, orEmpty(set.shared.src), client.Caches)
 	hc := healthcheck.New(cfg.HealthFile, h, gw, time.Now, log)
 	if err := h.Register(append(mods, st, hc)...); err != nil {
 		return nil, nil, fmt.Errorf("register modules: %w", err)
@@ -229,6 +233,15 @@ func buildHost(cfg Config, set botSettings, pool *pgxpool.Pool, client *bot.Clie
 		return nil, nil, fmt.Errorf("chain: %w", err)
 	}
 	return h, posts, nil
+}
+
+// orEmpty is src, or the empty shared group (no staff roles, every log off) when shared is
+// invalid and src is nil.
+func orEmpty(src core.Source[core.Shared]) core.Source[core.Shared] {
+	if src == nil {
+		return core.Fixed(core.Shared{})
+	}
+	return src
 }
 
 // The closers shutdown needs, in the order it calls them.

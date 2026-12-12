@@ -21,7 +21,7 @@ On start, `cmd/kei-kun/main.go`:
    Moderation; caches for guilds, channels, roles and members (members of `GUILD_ID` are chunked on
    connect); disgo's message cache is off, `modlog` keeps its own in Postgres; events run synchronously,
    with the `gwext` bulk-delete handler and no listeners yet;
-5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `status`,
+5. builds the services (`logpost`, `cases`) and the modules (`modlog`, `antispam`, `mod`, `status`,
    `healthcheck`), handing each its live settings and the client's REST API, caches, gateway and
    identity it uses; a module whose settings group (or `shared`) is invalid in the database is
    replaced by `settings.Unavailable` (Down, with the problems) and left out of the chain;
@@ -46,19 +46,20 @@ describes the groups and hands them to `settingscli.Run`, the settings CLI
 | `cmd/kei-kun` | Process config from the environment (`config.go`), the settings groups' env seeds and variable map (`seed.go`), registering the groups and handing out their live values (`settings.go`), building the services and modules, wiring the host, process lifecycle; dispatching the `healthcheck` and `settings` subcommands (`settingscli.go` opens the database and describes the groups for `settingscli`). The only place that knows every feature. | everything below |
 | `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `settings`, `db`, `cases`, `logpost`, `discordfmt` |
 | `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `settings.go` its settings, defaults and spec; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `settings`, `db`, `logpost`, `discordfmt`, `gwext` |
+| `internal/mod` | The moderation commands ([cases.md](cases.md)): `/case` and `/history` with its page buttons (`Interactive`, custom IDs `/mod/history/<user>/<page>`), for staff only (`core.Shared.IsStaff`), answered ephemerally. `history.go` builds the history page (pure). `messages.go` holds every member-facing string. Reads cases through `cases`. | `core`, `cases`, `db`, `discordfmt` |
 | `internal/status` | `/status`, for staff only (`core.Shared.IsStaff`): version, uptime, gateway latency and a line per row of the host's health report. It takes `shared`, or the empty group (owner and Administrators) while `shared` is invalid. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed` for tests), `FieldError` (a `Validate` error by setting key) and the shared settings group `Shared` with the bot's one staff rule (`Shared.IsStaff` over a `Member`: the guild's owner, Administrators, staff roles; `MemberFromCache` builds the `Member` from the gateway caches through `MemberCache`, failing when the guild or a role isn't cached), `HasAnyRole` and `CheckRoles` for role-list settings. No other logic. | disgo |
 | `internal/settings` | Guild settings groups ([ADR 0004](adr/0004-settings-in-database.md), [Settings](#settings)): the field DSL a group's `Spec` is written in, the codec between a group and its JSON document, `ParseText` and `FormatText` for text input and output, `CheckSpec`, `Live` (a `core.Source` whose value is swapped atomically), the spec of `core.Shared`, and the registry and store: `Register`/`Describe`, `Load`, `Write`, `Set`, `History`, `Unavailable`. Owns `guild_settings` and `guild_settings_audit` (`queries.sql`, wrapped in `queries.go`). Imports no feature. | `core`, `db`, disgo, pgx |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
-| `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
-| `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
+| `internal/cases` | Moderation cases ([cases.md](cases.md)), numbered per guild: open, get, a member's history by page, reason edits (who and when), and each case's mod-log post. Reads and writes run on the `db.DBTX` each call is given, so a caller can commit a case with its own rows. `Post(ctx, caseID, alert)` posts the case and the feature's alert as one message; it reads the case on the pool, so only a committed case is posted, and stores the alert's embeds on the case (`log_extra`) for later edits. The post's bookkeeping (its message, edits built when sent, a deleted post forgotten) runs on the pool. `embed.go` builds the case embed (pure). `messages.go` holds its member-facing strings. Owns `cases` and `case_counters` (`queries.sql`). Not a module. | `core`, `db`, `logpost`, `discordfmt`, disgo |
+| `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), edits of earlier posts queued in the same order and built when sent (`EnqueueEdit`; a deleted message is reported to the edit's `OnGone`, not counted as a failure), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host, still accepting the follow-ups a running sender queues. `Flush` sends synchronously for tests. | `core`, disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
 | `internal/settingscli` | `kei-kun settings` ([configuration.md](configuration.md#settings-cli)): parses the command line and runs `show`, `set`, `reset`, `history` on the groups `cmd/kei-kun` hands it (an `Editor` interface over `*settings.Group`), printing values as shell words. An editor, like the dashboard's package later: imports shared packages only, imported only by `cmd/kei-kun`. | `settings`, `core`, pgx |
 | `internal/db` | The pgx pool (`Open`, which waits for Postgres; `Connect`, one attempt for the CLI), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
 | `internal/gwext` | Gateway handler override: one bulk-delete event instead of disgo's per-message deletes. | disgo |
 | `internal/testdb` | Test helper: an isolated, migrated schema per test (`Pool`, `URL`). Imported by tests only. | `db` |
-| `internal/discordtest` | Test helper: a recording fake of disgo's `rest.Rest`, a real `bot.Client` around it with seeded caches (self user `SelfID`), and builders for gateway events and interactions. Imported by tests only. | disgo, `gwext` |
+| `internal/discordtest` | Test helper: a recording fake of disgo's `rest.Rest` (message edits through `Updated`), a real `bot.Client` around it with seeded caches (self user `SelfID`), and builders for gateway events and interactions. Imported by tests only. | disgo, `gwext` |
 
 Each feature reaches Discord through small interfaces it declares itself (the REST calls, cache reads and
 bot identity it uses), satisfied by the disgo client's `Rest`, `Caches` and the client; handlers never
@@ -73,7 +74,7 @@ table-tested: `decide.go` and `embeds.go` take no clock (time is a parameter) an
 
 Packages under `internal/` are in one of two layers:
 
-- **Feature packages** (`antispam`, `modlog`, `status`, `healthcheck`; later `mod`, `tags`, …) each own one feature: its
+- **Feature packages** (`antispam`, `modlog`, `mod`, `status`, `healthcheck`; later `tags`, …) each own one feature: its
   listeners, commands, jobs and decision logic.
 - **Shared packages** (`core`, `settings`, `db`, `cases`, `logpost`, `discordfmt`, `gwext`, `testdb`, `discordtest`) hold
   what more than one feature needs. Each is named for what it
@@ -142,8 +143,8 @@ Discord gateway ──> disgo (sync: listeners run on the gateway loop, in order
   ends, since the shards drain after it.
 
 Registered today, in this order (the order of `/status`): `logpost` (job `send`, health), `modlog`
-(listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout), `status`
-(`/status`) and `healthcheck` (job `report`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
+(listener, job `purge`, health), `antispam` (chain step, health, a one-minute timeout), `mod`
+(`/case`, `/history` and its page buttons), `status` (`/status`) and `healthcheck` (job `report`). The chain is `antispam` alone. `modlog` observes `GuildMessageCreate` beside the chain, so
 it caches messages anti-spam drops; anti-spam deleting a copy and `modlog` logging that delete are
 ordered only by Discord.
 
@@ -197,7 +198,7 @@ created up front:
 | Migration | Owner | Tables | Purpose |
 |---|---|---|---|
 | `00001_settings.sql` | `settings` | `guild_settings`, `guild_settings_audit` | settings groups, one versioned JSON document per guild and group, and every version written |
-| `00002_cases.sql` | `cases` | `cases`, `case_counters` | moderation cases numbered per guild (anti-spam now, mod commands in slice 2) |
+| `00002_cases.sql` | `cases` | `cases`, `case_counters` | moderation cases numbered per guild, with their mod-log post (and the alert embeds it carries) and last reason edit |
 | `00003_scheduler.sql` | `scheduler` (slice 3) | `scheduled_actions` | persistent scheduler (tempban expiry, …) |
 | `00004_tags.sql` | `tags` (slices 5–6) | `tags`, `tag_names` | tags and every name they answer to |
 | `00005_autoresp.sql` | `autoresp` (slice 7) | `autoresponses` | auto responses |
@@ -255,13 +256,15 @@ The tables of packages still to come carry rules those packages build on (the mi
 Discord writes an audit log entry for every ban, kick and timeout, including the bot's own. The rule
 that keeps one case per action:
 
-- The module that takes an action opens its case (anti-spam now, the mod commands in slice 2), with
-  `source` `antispam` or `bot` and no `audit_entry_id`.
-- Cases from the audit log (slice 2, `source = 'audit'`) are opened only for entries whose actor
+- The module that takes an action opens its case (anti-spam now, the mod commands later), with
+  `source` `antispam` or `bot` and no `audit_entry_id`, and posts it to the mod log after its
+  transaction commits, together with its own alert: the case post is the alert, one message per
+  action ([cases.md](cases.md#mod-log-posts)).
+- Cases from the audit log (later, `source = 'audit'`) are opened only for entries whose actor
   isn't the bot (`ID()`), and always carry the entry's ID; the unique index on `audit_entry_id` makes
   a replayed entry a no-op. A check constraint holds `source = 'audit'` exactly when
   `audit_entry_id` is set.
-- The mod log skips the bot's own entries as well, since the acting module posts its own alert or case
+- The mod log skips the bot's own entries as well, since the acting module posts its case and alert
   ([logging.md](logging.md#mod-actions)).
 
 ## Settings

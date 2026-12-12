@@ -1,12 +1,14 @@
 package antispam
 
 import (
+	"log/slog"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hazptr/kei-kun/internal/cases"
+	"github.com/hazptr/kei-kun/internal/core"
 	"github.com/hazptr/kei-kun/internal/testdb"
 )
 
@@ -14,7 +16,8 @@ func TestQueryRecordHoneypotHit(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
 	ctx := t.Context()
-	c, err := cases.NewService().Create(ctx, pool, cases.New{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "antispam"})
+	svc := cases.NewService(pool, core.Fixed(core.Shared{}), nil, slog.New(slog.DiscardHandler))
+	c, err := svc.Create(ctx, pool, cases.New{GuildID: 1, Action: "ban", TargetID: 5, ModeratorID: 6, Source: "antispam"})
 	if err != nil {
 		t.Fatal(err)
 	}

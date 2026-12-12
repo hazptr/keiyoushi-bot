@@ -22,6 +22,7 @@ import (
 // REST methods the fake implements, as recorded in Call.Method.
 const (
 	MethodCreateMessage = "CreateMessage"
+	MethodUpdateMessage = "UpdateMessage"
 	MethodDeleteMessage = "DeleteMessage"
 	MethodAddBan        = "AddBan"
 	MethodDeleteBan     = "DeleteBan"
@@ -55,6 +56,12 @@ type Call struct {
 	Member *discord.MemberUpdate
 }
 
+// MessageEdit is a recorded UpdateMessage call and the update it sent.
+type MessageEdit struct {
+	Call
+	Update discord.MessageUpdate
+}
+
 // File is an uploaded file as the REST call read it.
 type File struct {
 	Name    string
@@ -70,6 +77,7 @@ type Rest struct {
 	mu      sync.Mutex
 	calls   []Call
 	edits   []discord.MessageUpdate
+	updates []MessageEdit
 	fails   []failure
 	blocks  map[string]chan struct{}
 	nextID  snowflake.ID
@@ -221,6 +229,30 @@ func (r *Rest) CreateMessage(channelID snowflake.ID, mc discord.MessageCreate, o
 	id := r.nextID
 	r.mu.Unlock()
 	return &discord.Message{ID: id, ChannelID: channelID, Content: mc.Content, Embeds: mc.Embeds}, nil
+}
+
+// Updated returns the successful UpdateMessage calls in order, with their updates.
+func (r *Rest) Updated() []MessageEdit {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]MessageEdit(nil), r.updates...)
+}
+
+// UpdateMessage records the edit and returns the message with the new embeds.
+func (r *Rest) UpdateMessage(channelID, messageID snowflake.ID, mu discord.MessageUpdate, opts ...rest.RequestOpt,
+) (*discord.Message, error) {
+	c := Call{Method: MethodUpdateMessage, ChannelID: channelID, MessageID: messageID}
+	if err := r.record(c, opts); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.updates = append(r.updates, MessageEdit{Call: r.calls[len(r.calls)-1], Update: mu})
+	r.mu.Unlock()
+	m := &discord.Message{ID: messageID, ChannelID: channelID}
+	if mu.Embeds != nil {
+		m.Embeds = *mu.Embeds
+	}
+	return m, nil
 }
 
 // DeleteMessage records the delete.

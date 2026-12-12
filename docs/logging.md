@@ -100,8 +100,8 @@ Each shows the member (from the member cache, or fetched from Discord when a ban
 removed them from it, with 5 s for the fetch; only the ID if that fails), the moderator and the reason
 (`(no reason)` if none).
 Other audit entries are ignored. Entries for actions the bot took itself are skipped: the module that
-acted posts its own alert or case ([architecture.md](architecture.md#cases-and-the-audit-log)). These
-posts don't create cases yet (slice 2).
+acted posts its case and alert as one message ([architecture.md](architecture.md#cases-and-the-audit-log)). These
+posts don't create cases yet.
 
 ## Shadow mode
 
@@ -114,7 +114,11 @@ Posts go through `internal/logpost`, which every feature shares. A handler queue
 each log channel has its own sender, so a slow or rate-limited channel holds up neither the handlers nor
 the other channels.
 
-- Each channel's posts go out in the order they were queued. Up to 1000 wait per channel; beyond that
+- Each channel's posts go out in the order they were queued. A feature may also queue an edit of a
+  message it posted earlier (a case's post after a reason edit); it waits in the same queue, behind
+  the posts queued before it, never shares a message, and builds its content when it is sent, so of
+  several edits of one message the last sent shows the latest state. An edit of a message that has been
+deleted is handed back to the feature (which forgets the message) and is not counted as a failure. Up to 1000 wait per channel; beyond that
   new posts are dropped, counted, and warned about in the process log (at most once a minute).
 - Consecutive posts that are embeds only are combined: up to 10 embeds and 6000 characters of embed
   text per message (Discord's limits). Under load several log entries therefore share one message. A
@@ -122,13 +126,15 @@ the other channels.
   into messages of 10 embeds).
 - Each message has 30 seconds, including any wait for Discord's rate limit.
 - At shutdown the bot first lets the modules finish (up to 10 s), then sends what is still queued (up
-  to 5 s); what is left after that is discarded and the number logged.
+  to 5 s); what is left after that is discarded and the number logged. While it drains, a channel's
+  sender still takes the follow-ups its own posts queue (a case post's catch-up edit), within the same
+  5 s.
 - A post offered by a handler whose context was cancelled (the bot shutting down) is dropped; one whose
   handler only ran out of time is still sent, so an action that timed out still gets its alert.
 - A failure or panic while sending (including in a post's callback) is logged with the channel and
   counted; the sender goes on with the next post.
 - Its `/status` row (`logpost`) shows the posts queued and dropped and the messages sent and failed (a
-  post can need several messages, and coalesced posts share one). It is Degraded, with the reason,
+  post can need several messages, and coalesced posts share one; an edit counts as one of each). It is Degraded, with the reason,
   while posts are being dropped, and after a failed message until the next one goes out.
 
 ## Configuration

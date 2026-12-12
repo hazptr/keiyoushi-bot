@@ -57,6 +57,26 @@ func TestRestRecordsCalls(t *testing.T) {
 	}
 }
 
+func TestRestRecordsUpdateMessage(t *testing.T) {
+	t.Parallel()
+	r := &discordtest.Rest{}
+	msg, err := r.UpdateMessage(5, 6, discord.NewMessageUpdate().WithEmbeds(discord.Embed{Title: "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.ID != 6 || msg.ChannelID != 5 || len(msg.Embeds) != 1 {
+		t.Errorf("updated message = %+v", msg)
+	}
+	u := r.Updated()
+	if len(u) != 1 || u[0].ChannelID != 5 || u[0].MessageID != 6 || u[0].Update.Embeds == nil || len(*u[0].Update.Embeds) != 1 {
+		t.Errorf("updated = %+v", u)
+	}
+	r.Fail(discordtest.MethodUpdateMessage, errors.New("boom"))
+	if _, err := r.UpdateMessage(5, 6, discord.NewMessageUpdate()); err == nil {
+		t.Error("injected failure not returned")
+	}
+}
+
 func TestRestFailures(t *testing.T) {
 	t.Parallel()
 	r := &discordtest.Rest{}

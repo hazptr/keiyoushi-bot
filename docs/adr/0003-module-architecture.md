@@ -786,3 +786,16 @@ Not decided here; each needs its own ADR when it is wanted:
   `MemberFromCache` (the `Member` from the gateway caches; an error when the guild or a role isn't
   cached, so callers fail closed), and `HasAnyRole` and `CheckRoles` for role-list settings
   (staff and exempt roles). Users today: `antispam` and `status`.
+- 2026-12-12, `cases-core`: **The case post is the alert; posts live in `cases`, edits in `logpost`.**
+  One mod-log message per live action. `cases.Post(ctx, caseID, alert)` puts the case embed in front
+  of the feature's alert (a `logpost.Post`) and queues them as one message; shadow runs and failed
+  actions have no case and queue the plain alert. `Post` takes the case's ID and reads it again on the
+  pool `cases` is built with, so post-after-commit is enforced rather than a convention: an
+  uncommitted case is skipped (the alert goes alone, with a warning); `Create` stays on the `db.DBTX`
+  it is given. When sent, the message, its channel and the alert's embeds (`log_extra`) are stored in
+  one update; a reason edit resends the case embed plus those embeds. `logpost` gains `EnqueueEdit`,
+  queued with the channel's posts and built when sent, so the last edit shows the latest state; an
+  edit that finds the message deleted (*Unknown Message*) calls the edit's `OnGone` (the case forgets
+  its post) and isn't a health failure. While draining at `Close`, a channel whose sender is running
+  still accepts follow-ups, so a reason edit's catch-up edit isn't lost at shutdown. The bookkeeping
+  runs on the pool with its own short timeout. `/case` and `/history` live in `mod`, as planned.

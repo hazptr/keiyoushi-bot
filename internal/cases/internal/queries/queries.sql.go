@@ -10,6 +10,41 @@ import (
 	"time"
 )
 
+const clearLogMessage = `-- name: ClearLogMessage :execrows
+UPDATE cases SET log_channel_id = NULL, log_message_id = NULL, log_extra = '[]'::jsonb
+WHERE id = $1 AND log_message_id = $2::bigint
+`
+
+type ClearLogMessageParams struct {
+	ID           int64
+	LogMessageID int64
+}
+
+// Forgets a post that is gone from Discord, unless the case has since recorded another.
+func (q *Queries) ClearLogMessage(ctx context.Context, db DBTX, arg ClearLogMessageParams) (int64, error) {
+	result, err := db.Exec(ctx, clearLogMessage, arg.ID, arg.LogMessageID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const countTargetCases = `-- name: CountTargetCases :one
+SELECT count(*)::bigint FROM cases WHERE guild_id = $1 AND target_id = $2
+`
+
+type CountTargetCasesParams struct {
+	GuildID  int64
+	TargetID int64
+}
+
+func (q *Queries) CountTargetCases(ctx context.Context, db DBTX, arg CountTargetCasesParams) (int64, error) {
+	row := db.QueryRow(ctx, countTargetCases, arg.GuildID, arg.TargetID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createCase = `-- name: CreateCase :one
 WITH next AS (
     INSERT INTO case_counters (guild_id, last_number) VALUES ($1, 1)
@@ -21,7 +56,7 @@ SELECT $1, next.last_number, $2::text, $3::bigint,
        $4::bigint, $5::text, $6::text,
        $7::timestamptz, $8::jsonb
 FROM next
-RETURNING id, number
+RETURNING id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra
 `
 
 type CreateCaseParams struct {
@@ -35,13 +70,9 @@ type CreateCaseParams struct {
 	Extra       []byte
 }
 
-type CreateCaseRow struct {
-	ID     int64
-	Number int32
-}
-
-// Numbering and insert are one statement, so a rejected case uses up no number.
-func (q *Queries) CreateCase(ctx context.Context, db DBTX, arg CreateCaseParams) (CreateCaseRow, error) {
+// Numbering and insert are one statement, so a rejected case uses up no number. The counter
+// row's lock serialises concurrent cases of one guild until their transactions end.
+func (q *Queries) CreateCase(ctx context.Context, db DBTX, arg CreateCaseParams) (Case, error) {
 	row := db.QueryRow(ctx, createCase,
 		arg.GuildID,
 		arg.Action,
@@ -52,23 +83,245 @@ func (q *Queries) CreateCase(ctx context.Context, db DBTX, arg CreateCaseParams)
 		arg.ExpiresAt,
 		arg.Extra,
 	)
-	var i CreateCaseRow
-	err := row.Scan(&i.ID, &i.Number)
+	var i Case
+	err := row.Scan(
+		&i.ID,
+		&i.GuildID,
+		&i.Number,
+		&i.Action,
+		&i.TargetID,
+		&i.ModeratorID,
+		&i.Reason,
+		&i.Source,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LogChannelID,
+		&i.LogMessageID,
+		&i.LogExtra,
+		&i.ReasonEditedBy,
+		&i.ReasonEditedAt,
+		&i.Active,
+		&i.AuditEntryID,
+		&i.Extra,
+	)
 	return i, err
 }
 
-const setLogMessage = `-- name: SetLogMessage :exec
-UPDATE cases SET log_channel_id = $1::bigint, log_message_id = $2::bigint
-WHERE id = $3
+const getCase = `-- name: GetCase :one
+SELECT id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra FROM cases WHERE guild_id = $1 AND number = $2
+`
+
+type GetCaseParams struct {
+	GuildID int64
+	Number  int32
+}
+
+func (q *Queries) GetCase(ctx context.Context, db DBTX, arg GetCaseParams) (Case, error) {
+	row := db.QueryRow(ctx, getCase, arg.GuildID, arg.Number)
+	var i Case
+	err := row.Scan(
+		&i.ID,
+		&i.GuildID,
+		&i.Number,
+		&i.Action,
+		&i.TargetID,
+		&i.ModeratorID,
+		&i.Reason,
+		&i.Source,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LogChannelID,
+		&i.LogMessageID,
+		&i.LogExtra,
+		&i.ReasonEditedBy,
+		&i.ReasonEditedAt,
+		&i.Active,
+		&i.AuditEntryID,
+		&i.Extra,
+	)
+	return i, err
+}
+
+const getCaseByID = `-- name: GetCaseByID :one
+SELECT id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra FROM cases WHERE id = $1
+`
+
+func (q *Queries) GetCaseByID(ctx context.Context, db DBTX, id int64) (Case, error) {
+	row := db.QueryRow(ctx, getCaseByID, id)
+	var i Case
+	err := row.Scan(
+		&i.ID,
+		&i.GuildID,
+		&i.Number,
+		&i.Action,
+		&i.TargetID,
+		&i.ModeratorID,
+		&i.Reason,
+		&i.Source,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LogChannelID,
+		&i.LogMessageID,
+		&i.LogExtra,
+		&i.ReasonEditedBy,
+		&i.ReasonEditedAt,
+		&i.Active,
+		&i.AuditEntryID,
+		&i.Extra,
+	)
+	return i, err
+}
+
+const listTargetCases = `-- name: ListTargetCases :many
+SELECT id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra FROM cases
+WHERE guild_id = $1 AND target_id = $2
+ORDER BY number DESC
+LIMIT $4 OFFSET $3
+`
+
+type ListTargetCasesParams struct {
+	GuildID    int64
+	TargetID   int64
+	PageOffset int32
+	PageSize   int32
+}
+
+// A page of a member's cases, newest first.
+func (q *Queries) ListTargetCases(ctx context.Context, db DBTX, arg ListTargetCasesParams) ([]Case, error) {
+	rows, err := db.Query(ctx, listTargetCases,
+		arg.GuildID,
+		arg.TargetID,
+		arg.PageOffset,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Case
+	for rows.Next() {
+		var i Case
+		if err := rows.Scan(
+			&i.ID,
+			&i.GuildID,
+			&i.Number,
+			&i.Action,
+			&i.TargetID,
+			&i.ModeratorID,
+			&i.Reason,
+			&i.Source,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.LogChannelID,
+			&i.LogMessageID,
+			&i.LogExtra,
+			&i.ReasonEditedBy,
+			&i.ReasonEditedAt,
+			&i.Active,
+			&i.AuditEntryID,
+			&i.Extra,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setLogMessage = `-- name: SetLogMessage :one
+UPDATE cases
+SET log_channel_id = $1::bigint, log_message_id = $2::bigint,
+    log_extra = $3::jsonb
+WHERE id = $4
+RETURNING id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra
 `
 
 type SetLogMessageParams struct {
 	LogChannelID int64
 	LogMessageID int64
+	LogExtra     []byte
 	ID           int64
 }
 
-func (q *Queries) SetLogMessage(ctx context.Context, db DBTX, arg SetLogMessageParams) error {
-	_, err := db.Exec(ctx, setLogMessage, arg.LogChannelID, arg.LogMessageID, arg.ID)
-	return err
+// Returns the case as it is now, which a reason edit may have changed since the post was built.
+func (q *Queries) SetLogMessage(ctx context.Context, db DBTX, arg SetLogMessageParams) (Case, error) {
+	row := db.QueryRow(ctx, setLogMessage,
+		arg.LogChannelID,
+		arg.LogMessageID,
+		arg.LogExtra,
+		arg.ID,
+	)
+	var i Case
+	err := row.Scan(
+		&i.ID,
+		&i.GuildID,
+		&i.Number,
+		&i.Action,
+		&i.TargetID,
+		&i.ModeratorID,
+		&i.Reason,
+		&i.Source,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LogChannelID,
+		&i.LogMessageID,
+		&i.LogExtra,
+		&i.ReasonEditedBy,
+		&i.ReasonEditedAt,
+		&i.Active,
+		&i.AuditEntryID,
+		&i.Extra,
+	)
+	return i, err
+}
+
+const updateCaseReason = `-- name: UpdateCaseReason :one
+UPDATE cases
+SET reason = $1::text, reason_edited_by = $2::bigint,
+    reason_edited_at = $3::timestamptz
+WHERE guild_id = $4 AND number = $5
+RETURNING id, guild_id, number, action, target_id, moderator_id, reason, source, created_at, expires_at, log_channel_id, log_message_id, log_extra, reason_edited_by, reason_edited_at, active, audit_entry_id, extra
+`
+
+type UpdateCaseReasonParams struct {
+	Reason   *string
+	EditedBy int64
+	EditedAt time.Time
+	GuildID  int64
+	Number   int32
+}
+
+func (q *Queries) UpdateCaseReason(ctx context.Context, db DBTX, arg UpdateCaseReasonParams) (Case, error) {
+	row := db.QueryRow(ctx, updateCaseReason,
+		arg.Reason,
+		arg.EditedBy,
+		arg.EditedAt,
+		arg.GuildID,
+		arg.Number,
+	)
+	var i Case
+	err := row.Scan(
+		&i.ID,
+		&i.GuildID,
+		&i.Number,
+		&i.Action,
+		&i.TargetID,
+		&i.ModeratorID,
+		&i.Reason,
+		&i.Source,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LogChannelID,
+		&i.LogMessageID,
+		&i.LogExtra,
+		&i.ReasonEditedBy,
+		&i.ReasonEditedAt,
+		&i.Active,
+		&i.AuditEntryID,
+		&i.Extra,
+	)
+	return i, err
 }

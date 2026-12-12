@@ -385,19 +385,19 @@ func TestInvalidStoredGroup(t *testing.T) {
 		t.Errorf("error records = %+v", e)
 	}
 	rows, names := health(t, set, pool)
-	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
+	if want := []string{"logpost", "modlog", "antispam", "mod", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
 		t.Errorf("health rows = %v, want %v", names, want)
 	}
 	if as := rows["antispam"]; as.State != core.StateDown || !slices.Equal(fieldNames(as), []string{"antispam.duplicate_channels"}) {
 		t.Errorf("antispam health = %+v", as)
 	}
-	for _, m := range []string{"logpost", "modlog", "status"} {
+	for _, m := range []string{"logpost", "modlog", "mod", "status"} {
 		if rows[m].State != core.StateOK {
 			t.Errorf("%s health = %+v", m, rows[m])
 		}
 	}
 
-	// Shared invalid too: both modules using it are down, each listing every group's problems.
+	// Shared invalid too: the modules using it are down, each listing every group's problems.
 	setStored(t, pool, "shared", `{"staff_roles": ["1", "1"], "log_mod": "x"}`)
 	set, _ = load(t, pool, base())
 	if set.shared.src != nil || set.modlog.src == nil {
@@ -410,6 +410,9 @@ func TestInvalidStoredGroup(t *testing.T) {
 	want := []string{"shared.log_mod", "shared.staff_roles", "antispam.duplicate_channels"}
 	if as := rows["antispam"]; as.State != core.StateDown || !slices.Equal(fieldNames(as), want) {
 		t.Errorf("antispam health = %+v", as)
+	}
+	if md := rows["mod"]; md.State != core.StateDown || !slices.Equal(fieldNames(md), []string{"shared.log_mod", "shared.staff_roles"}) {
+		t.Errorf("mod health = %+v", md)
 	}
 	for _, m := range []string{"logpost", "status"} {
 		if rows[m].State != core.StateOK {
@@ -427,17 +430,17 @@ func TestQualify(t *testing.T) {
 	}
 }
 
-// TestBuildHostSharedDown runs without a database: with shared invalid, neither module that
-// uses it is built (nothing touches the nil pool) and the chain is empty.
+// TestBuildHostSharedDown runs without a database: with shared invalid, no module that uses
+// it is built (nothing touches the nil pool) and the chain is empty.
 func TestBuildHostSharedDown(t *testing.T) {
 	t.Parallel()
 	set := defaultSettings()
 	set.shared = group[core.Shared]{problems: []core.FieldError{{Field: "shared.staff_roles", Msg: "1 listed twice"}}}
 	rows, names := health(t, set, nil)
-	if want := []string{"logpost", "modlog", "antispam", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
+	if want := []string{"logpost", "modlog", "antispam", "mod", "status", "healthcheck", "chain", "router"}; !slices.Equal(names, want) {
 		t.Errorf("health rows = %v, want %v", names, want)
 	}
-	for _, m := range []string{"modlog", "antispam"} {
+	for _, m := range []string{"modlog", "antispam", "mod"} {
 		if h := rows[m]; h.State != core.StateDown || h.Detail != "invalid settings: shared.staff_roles: 1 listed twice" {
 			t.Errorf("%s health = %+v", m, h)
 		}
