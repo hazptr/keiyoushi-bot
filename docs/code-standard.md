@@ -111,9 +111,26 @@ return fmt.Errorf("failed to upsert message: %v", err)
 - When callers branch on a failure, export a sentinel (`var ErrNotFound = errors.New(...)`) or a typed
   error. Otherwise a wrapped error is enough.
 - On error, other results are zero values (review), unless the doc comment says what a partial result
-  means (`modlog`'s `cachedMessages` returns the rows read before a failure).
+  means (`modlog`'s `takeMessages` returns the messages decoded before a failure).
 - No `(nil, nil)` (nilnil): "not found" is `(zero, false, nil)` or a sentinel.
 - No `panic` outside truly impossible states (forbidigo); `main` exits with `os.Exit(1)` after logging.
+
+## SQL
+
+- Queries are SQL in the owning package's `queries.sql`, generated with sqlc
+  ([ADR 0005](adr/0005-generated-queries-with-sqlc.md)) and wrapped in its `queries.go`
+  ([development.md](development.md#writing-a-query)). A package only names tables it owns
+  (`TestTableOwners`); others go through the owner.
+- Generated code (`internal/<package>/internal/queries`) is never edited by hand and never leaves its
+  package: no generated type in an exported signature (review; Go's `internal` rule stops imports).
+  Stale generated code fails `make generate-check` (CI).
+- Conversions happen in the wrapper: snowflakes with `db.ID64`/`db.FromDB` only, JSONB encoded and
+  decoded there, `pgx.ErrNoRows` turned into `(zero, false, nil)` or a sentinel (review).
+- Hand-written SQL in non-test code only where sqlc can't run the statement: an identifier or column
+  list chosen at run time, or a statement on a connection that isn't pgx (goose's `*sql.Conn` in
+  `db`'s migration lock). It sits in the owner's `queries.go` with a comment saying why (review).
+  Optional filters (`sqlc.narg(x) IS NULL OR col = sqlc.narg(x)`) and alternative sort orders (one
+  query each) are not reasons. Tests may use plain SQL to set up and read back rows.
 
 ## Context
 

@@ -130,6 +130,7 @@ start the new version and restore the dump into it as above.
 
 ```sh
 make hooks     # once: pre-commit format and lint
+make generate  # after editing a queries.sql or a migration
 make lint      # format check, go vet, golangci-lint
 make test-db   # all tests, with a throwaway Postgres container
 make docker

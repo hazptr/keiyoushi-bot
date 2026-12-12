@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
-# Pre-commit: format check and lint of the Go packages with staged changes.
+# Pre-commit: the generated-code check when queries or migrations are staged, then format check
+# and lint of the Go packages with staged changes.
 # Installed by `make hooks`. Bypass once with `git commit --no-verify` (CI still checks).
 # It checks the working-tree version of the staged files, so stage what you lint.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
+
+# Generated query code (ADR 0005) must match the query files, migrations and sqlc.yaml.
+if git diff --cached --name-only -- '*.sql' sqlc.yaml Makefile '*/internal/queries/*.go' | grep -q .; then
+	if ! make -s generate-check; then
+		echo "pre-commit: generate-check failed (see above); run 'make generate' and stage the result" >&2
+		exit 1
+	fi
+	# The check reads the working tree: generated files must also be staged as they are there.
+	if ! git diff --quiet -- '*/internal/queries/*.go'; then
+		echo "pre-commit: generated query files have unstaged changes; stage them" >&2
+		exit 1
+	fi
+fi
 
 mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
 if [ ${#files[@]} -eq 0 ]; then

@@ -36,11 +36,12 @@ for anything touching the DB (`internal/testdb`), `docs/<feature>.md` and `docs/
 
 ```sh
 make fmt       # gofumpt + gci
+make generate  # query code from internal/<pkg>/queries.sql (sqlc, pinned)
 make lint      # format check, go vet, golangci-lint (pinned)
 make test      # unit tests, -race (DB tests skip)
 make test-db   # all tests against a throwaway Postgres container (compose's version)
 make docker    # production image
-make hooks     # once per clone: pre-commit format + lint
+make hooks     # once per clone: pre-commit format + lint (+ generated-code check)
 ```
 
 ## Private docs

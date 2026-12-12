@@ -1,0 +1,45 @@
+# sqlc: generated query code (ADR 0005). Run `make generate` after editing a queries.sql or a
+# migration; CI fails if the generated code is stale (`make generate-check`).
+#
+# One entry per package that owns tables: its queries in internal/<package>/queries.sql, the
+# generated code in internal/<package>/internal/queries, which only that package can import.
+# The schema is the goose migrations; sqlc reads the Up sections only.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: internal/db/migrations
+    queries: internal/antispam/queries.sql
+    gen:
+      go:
+        <<: &go
+          package: queries
+          sql_package: pgx/v5
+          # Queries take the db.DBTX per call, like the services (ADR 0003).
+          emit_methods_with_db_argument: true
+          # Nullable columns are pointers (*string, *int64, *time.Time), as in hand-written scans.
+          emit_pointers_for_null_types: true
+          # Only the row structs this package's queries use, not one per table of the schema.
+          omit_unused_structs: true
+          overrides:
+            - db_type: timestamptz
+              go_type: time.Time
+            - db_type: timestamptz
+              nullable: true
+              go_type:
+                type: time.Time
+                pointer: true
+        out: internal/antispam/internal/queries
+  - engine: postgresql
+    schema: internal/db/migrations
+    queries: internal/cases/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: internal/cases/internal/queries
+  - engine: postgresql
+    schema: internal/db/migrations
+    queries: internal/modlog/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: internal/modlog/internal/queries

@@ -37,13 +37,13 @@ runs none of this: it reads the health report and exits ([Health check](#health-
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/kei-kun` | Config from the environment, building the services and modules, wiring the host, process lifecycle. The only place that knows every feature. | everything below |
-| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `queries.go` owns `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
-| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.go` owns `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
+| `internal/antispam` | Honeypot channel and cross-channel duplicate detection ([antispam.md](antispam.md)): the chain's first step (`Trigger`), with its mode as health. `decide.go` is pure logic; `recent.go` remembers whom it acted on, so one burst gets one action; `antispam.go` is the module and its side effects; `queries.sql` and its wrapper `queries.go` own `honeypot_hits`. | `core`, `db`, `cases`, `logpost`, `discordfmt` |
+| `internal/modlog` | Message cache and event logging ([logging.md](logging.md)): a `Listener` (message events keyed by channel, member events by user, audit entries unordered), a `Worker` (the hourly purge) and a `Reporter` (estimated cached rows). `embeds.go` builds embeds (pure); `modlog.go` is the module; `queries.sql` and its wrapper `queries.go` own `message_cache`. | `core`, `db`, `logpost`, `discordfmt`, `gwext` |
 | `internal/status` | `/status`: version, uptime, gateway latency and a line per row of the host's health report. | `core`, `discordfmt` |
 | `internal/healthcheck` | The container's health probe ([Health check](#health-check)): a `Worker` writing the gateway state and the modules that are down to a file, and `Check`, which `kei-kun healthcheck` runs on it. | `core`, disgo |
 | `internal/core` | The contract between modules and the host ([ADR 0003](adr/0003-module-architecture.md)): `Module` and its optional capabilities (`Commander`, `Interactive`, `Listener`, `Trigger`, `Worker`, `Reporter`), `Command`, `Subscriptions` and `On`, the chain's `Message` and `Verdict`, `Job` and `Every`, health types, settings sources (`Source`, `Fixed`) and the shared settings group `Shared`. No other logic. | disgo |
 | `internal/host` | Runs modules: registration with its checks, the one disgo listener, per-module shards, the message chain, the interaction router and its error policy, jobs, health, shutdown. Only `cmd/kei-kun` and tests import it (depguard `host-from-main`). | `core`, `gwext`, disgo |
-| `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. | `db` |
+| `internal/cases` | Moderation cases, numbered per guild: open a case, record its log message. Each call runs on the `db.DBTX` it is given, so a caller can commit a case with its own rows. Queries in `queries.sql`. | `db` |
 | `internal/logpost` | Posting to log channels ([logging.md](logging.md#posting)): a queue of up to 1000 posts and a sender per channel, consecutive embed-only posts coalesced (10 embeds, 6000 characters per message), pings nobody unless the post says so, a zero channel is off, failures logged and counted here. A module (`Worker` for its senders' context, `Reporter`); keeps accepting posts after its job ends and drains at `Close`, after the host. `Flush` sends synchronously for tests. | `core`, disgo |
 | `internal/discordfmt` | Text for Discord: escaping, code-block quoting, truncation, user lines, timestamps, colours. | — |
 | `internal/db` | The pgx pool (`Open`), embedded migrations (`Migrate`), `DBTX` (pool or transaction), `InTx`, snowflake conversion (`ID64`, `FromDB`). | pgx, goose |
@@ -172,7 +172,14 @@ deployment the existing files are still edited in place. Snowflakes are stored a
 
 Every migration starts with `-- owner: <package>` and creates only that package's tables; queries live
 in the owning package, and a test in `db` (`TestTableOwners`) fails if a package's SQL names a table it
-doesn't own. Other packages go through the owner (`cases` for cases). The tables for the whole plan are
+doesn't own.
+
+Queries are generated with sqlc ([ADR 0005](adr/0005-generated-queries-with-sqlc.md)): the owner's
+`internal/<package>/queries.sql`, checked against the migrations, becomes typed Go in
+`internal/<package>/internal/queries`, which only the owner can import. Its `queries.go` wraps each
+generated method in the package's own types (snowflakes, JSON, "none" as a zero value) and passes the
+`db.DBTX` it was given, so transactions stay the caller's. Generated code is committed;
+`make generate-check` (CI) fails when it is stale. Other packages go through the owner (`cases` for cases). The tables for the whole plan are
 created up front:
 
 | Migration | Owner | Tables | Purpose |
@@ -260,8 +267,10 @@ that only observe (logging) ignore it. Slice 1 behaviour: [antispam.md](antispam
    result needs an architecture change, propose it and get an ADR decided before writing the feature.
 2. Put the feature in its own `internal/<feature>` package, written as a module
    ([development.md](development.md#writing-a-module)): pure decision code in its own file with
-   table tests, the listener/command code next to it, its queries in its own `queries.go` with
-   integration tests (`internal/testdb`), and the Discord calls it makes behind interfaces it declares.
+   table tests, the listener/command code next to it, its queries in its own `queries.sql` (an entry in
+   `sqlc.yaml`, `make generate`) wrapped in `queries.go` with integration tests (`internal/testdb`),
+   and the Discord calls it makes behind interfaces it declares
+   ([development.md](development.md#writing-a-query)).
 3. Schema changes: a new migration file starting with `-- owner: <package>`.
 4. Configuration: a `Settings` struct in the feature with its own `Validate`, read from the environment
    in `cmd/kei-kun/config.go`; document it in `.env.example` and [configuration.md](configuration.md).

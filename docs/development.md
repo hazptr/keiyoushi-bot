@@ -5,8 +5,8 @@
 - Go: the version in `go.mod` (`toolchain` line). With `GOTOOLCHAIN=auto` (Go's default) any Go 1.21+
   downloads it.
 - Docker, for `make test-db` and `make docker`.
-- Nothing else to install: `make lint` and `make fmt` build the pinned golangci-lint with `go run`
-  (cached after the first run).
+- Nothing else to install: `make lint`, `make fmt` and `make generate` build the pinned golangci-lint
+  and sqlc with `go run` (cached after the first run; sqlc runs without cgo, so no C compiler).
 - `make hooks` once per clone to enable the pre-commit hook.
 
 To run the bot locally, see the README quick start; configuration is in [configuration.md](configuration.md).
@@ -15,6 +15,8 @@ To run the bot locally, see the README quick start; configuration is in [configu
 
 | Target | Does |
 |---|---|
+| `make generate` | Regenerates the query code (`internal/<package>/internal/queries`) from the `queries.sql` files and the migrations with sqlc ([ADR 0005](adr/0005-generated-queries-with-sqlc.md)). |
+| `make generate-check` | Fails with the diff if the generated query code is stale (`sqlc diff`). CI runs it in the lint job. |
 | `make fmt` | Formats everything with gofumpt and gci. |
 | `make fmt-check` | Fails with the diff if anything is unformatted. |
 | `make vet` | `go vet ./...` |
@@ -33,8 +35,9 @@ reviewers check the rest.
 
 ## Hooks
 
-`make hooks` sets `core.hooksPath` to `scripts/hooks`. The pre-commit hook runs on the staged `.go`
-files only: the format check on those files, then golangci-lint on their packages. It checks the files
+`make hooks` sets `core.hooksPath` to `scripts/hooks`. The pre-commit hook runs `make generate-check`
+when a `.sql` file, `sqlc.yaml` or generated query code is staged, then, on the staged `.go` files
+only, the format check on those files and golangci-lint on their packages. It checks the files
 as they are in the working tree, so stage what you lint. `git commit --no-verify` skips it; CI runs
 the full checks anyway.
 
@@ -248,6 +251,35 @@ negative limits, and repeated job names; `Chain` fails for a `Trigger` left out 
 a `Trigger` registered without a chain. A new kind of capability is a new optional interface with its
 own ADR.
 
+## Writing a query
+
+Queries are SQL in the owning package's `internal/<package>/queries.sql`; sqlc
+([ADR 0005](adr/0005-generated-queries-with-sqlc.md)) checks them against the migrations and generates
+typed Go into `internal/<package>/internal/queries`, which only that package can import.
+
+1. Add the query to `queries.sql` under a `-- name: <Name> <kind>` line: an UpperCamelCase,
+   verb-first name matching the function that will wrap it, and `:one`, `:many`, `:exec` or
+   `:execrows`. Comment lines right after it become the method's doc comment.
+2. Name every parameter sqlc can't name from a column (casts, expressions, CTEs) with
+   `sqlc.arg(name)`, or `sqlc.narg(name)` if it may be NULL. A parameter that is never NULL but goes
+   into a nullable column gets a cast (`sqlc.arg(x)::bigint`) so it isn't a pointer.
+3. `make generate`. An unknown table or column, a type mismatch or an ambiguous name fails here.
+4. Wrap it in the package's `queries.go`: convert snowflakes with `db.ID64`/`db.FromDB`, encode and
+   decode JSONB (`[]byte`), map zero values to `nil` where the package means "none", turn
+   `pgx.ErrNoRows` into `(zero, false, nil)`, and wrap errors with context. Call it as
+   `queries.New().Name(ctx, q, …)` with the `db.DBTX` you were given; transactions are the caller's.
+   Generated types stay inside the package.
+5. Test the wrapper against Postgres (below).
+
+A new package that owns tables adds an entry to `sqlc.yaml` (copy one; `TestQueryFilesGenerated`
+fails until it's there). A schema change is a migration plus `make generate`. Commit the generated
+files; never edit them, `make generate-check` fails on any difference. Generated types are
+`int64` for `BIGINT`, `int32` for `INTEGER`, `time.Time` for `timestamptz`, `[]byte` for `jsonb`, and a
+pointer for anything nullable. Cast every computed column (`count(*)::bigint`, `(a || b)::jsonb`,
+`coalesce(x, 0)::bigint`): sqlc can't always infer an expression's type and then generates
+`interface{}`. When SQL may still be hand-written:
+[code-standard.md](code-standard.md#sql).
+
 ## Testing
 
 Run `make test-db` before pushing; CI runs the same suite with `-race -shuffle=on` and a Postgres
@@ -261,8 +293,8 @@ service, and fails database tests that would skip.
 - configuration parsing and validation, including each error;
 - anything with edge cases in time, Unicode or limits.
 
-**Integration tests** against Postgres are required for every query and migration: each query (in the
-owning package's `queries.go`) gets a test that writes, reads back and checks the edge cases (missing rows, conflicts, constraint
+**Integration tests** against Postgres are required for every query and migration: each query (its
+wrapper in the owning package's `queries.go`) gets a test that writes, reads back and checks the edge cases (missing rows, conflicts, constraint
 violations, ordering, concurrency where it matters). Use `internal/testdb`:
 
 ```go
@@ -279,8 +311,8 @@ doesn't re-run a version it has applied.
 
 `testdb.URL(t)` gives a bare connection URL with its own empty schema when a test needs to run
 migrations itself. Tests of `internal/db` are in the external package `db_test`, because `testdb`
-imports `db`. `TestTableOwners` there checks that each package's SQL only names tables its migrations
-own (`-- owner:` lines).
+imports `db`. `TestTableOwners` there checks that each package's SQL (its `queries.sql` and any
+hand-written SQL in its Go files) only names tables its migrations own (`-- owner:` lines).
 
 **Discord side effects** (bans, posts) are tested with `internal/discordtest`: `discordtest.Rest`
 records every REST call (method, IDs, audit log reason, whether a deadline was set and whether

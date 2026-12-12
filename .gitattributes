@@ -1,0 +1,2 @@
+# sqlc output (ADR 0005): collapsed in diffs; regenerate with `make generate`.
+internal/*/internal/queries/*.go linguist-generated=true

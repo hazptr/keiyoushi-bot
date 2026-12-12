@@ -10,6 +10,7 @@ import (
 
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/hazptr/kei-kun/internal/cases/internal/queries"
 	"github.com/hazptr/kei-kun/internal/db"
 )
 
@@ -39,7 +40,7 @@ type Service struct{}
 func NewService() *Service { return &Service{} }
 
 // Create opens a case with the guild's next case number. Numbering and insert are one
-// statement, so a rejected case uses up no number.
+// statement (CreateCase in queries.sql), so a rejected case uses up no number.
 func (s *Service) Create(ctx context.Context, q db.DBTX, c New) (Case, error) {
 	if c.Source == "" {
 		c.Source = "bot"
@@ -55,29 +56,21 @@ func (s *Service) Create(ctx context.Context, q db.DBTX, c New) (Case, error) {
 	if c.Reason != "" {
 		reason = &c.Reason
 	}
-	var out Case
-	err = q.QueryRow(ctx, `
-		WITH next AS (
-			INSERT INTO case_counters (guild_id, last_number) VALUES ($1, 1)
-			ON CONFLICT (guild_id) DO UPDATE SET last_number = case_counters.last_number + 1
-			RETURNING last_number
-		)
-		INSERT INTO cases (guild_id, number, action, target_id, moderator_id, reason, source, expires_at, extra)
-		SELECT $1, next.last_number, $2::text, $3::bigint, $4::bigint, $5::text, $6::text, $7::timestamptz, $8::jsonb
-		FROM next
-		RETURNING id, number`,
-		db.ID64(c.GuildID), c.Action, db.ID64(c.TargetID), db.ID64(c.ModeratorID), reason, c.Source, c.ExpiresAt, extra,
-	).Scan(&out.ID, &out.Number)
+	row, err := queries.New().CreateCase(ctx, q, queries.CreateCaseParams{
+		GuildID: db.ID64(c.GuildID), Action: c.Action, TargetID: db.ID64(c.TargetID), ModeratorID: db.ID64(c.ModeratorID),
+		Reason: reason, Source: c.Source, ExpiresAt: c.ExpiresAt, Extra: extra,
+	})
 	if err != nil {
 		return Case{}, fmt.Errorf("create %s case: %w", c.Action, err)
 	}
-	return out, nil
+	return Case{ID: row.ID, Number: int(row.Number)}, nil
 }
 
 // SetLogMessage records where a case was logged.
 func (s *Service) SetLogMessage(ctx context.Context, q db.DBTX, caseID int64, channelID, messageID snowflake.ID) error {
-	_, err := q.Exec(ctx, `UPDATE cases SET log_channel_id = $2, log_message_id = $3 WHERE id = $1`,
-		caseID, db.ID64(channelID), db.ID64(messageID))
+	err := queries.New().SetLogMessage(ctx, q, queries.SetLogMessageParams{
+		ID: caseID, LogChannelID: db.ID64(channelID), LogMessageID: db.ID64(messageID),
+	})
 	if err != nil {
 		return fmt.Errorf("set log message of case %d: %w", caseID, err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/hazptr/kei-kun/internal/antispam/internal/queries"
 	"github.com/hazptr/kei-kun/internal/db"
 )
 
@@ -50,12 +51,11 @@ func recordHoneypotHit(ctx context.Context, q db.DBTX, h honeypotHit) error {
 	if h.CaseID != 0 {
 		caseID = &h.CaseID
 	}
-	_, err = q.Exec(ctx, `
-		INSERT INTO honeypot_hits (guild_id, user_id, user_tag, channel_id, message_id, content, attachments,
-		                           action, shadow, error, case_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		db.ID64(h.GuildID), db.ID64(h.UserID), h.UserTag, db.ID64(h.ChannelID), db.ID64(h.MessageID), h.Content, att,
-		h.Action, h.Shadow, errText, caseID)
+	err = queries.New().RecordHoneypotHit(ctx, q, queries.RecordHoneypotHitParams{
+		GuildID: db.ID64(h.GuildID), UserID: db.ID64(h.UserID), UserTag: h.UserTag, ChannelID: db.ID64(h.ChannelID),
+		MessageID: db.ID64(h.MessageID), Content: h.Content, Attachments: att,
+		Action: h.Action, Shadow: h.Shadow, Error: errText, CaseID: caseID,
+	})
 	if err != nil {
 		return fmt.Errorf("record honeypot hit: %w", err)
 	}
